@@ -6,6 +6,7 @@
   <title>VāgVis – Navigation Skåne</title>
   <meta name="description" content="VāgVis — navigation multimodale pour toute la Skåne. Base : Malmö. Trains, bus, vélo, marche.">
   <meta name="theme-color" content="#5BADE8">
+  <meta name="color-scheme" content="light dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="VāgVis">
@@ -17,7 +18,95 @@
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
   
   <style>
+    
+    /* —— Transitions de thème fluides —— */
+    html.theme-animating,
+    html.theme-animating body,
+    html.theme-animating body * {
+      transition:
+        background-color 0.45s ease,
+        background 0.45s ease,
+        color 0.35s ease,
+        border-color 0.4s ease,
+        box-shadow 0.4s ease,
+        fill 0.35s ease,
+        stroke 0.35s ease,
+        opacity 0.35s ease !important;
+    }
+    /* Éléments UI principaux même hors anim class (subtil) */
+    body,
+    .sheet,
+    .sheet-handle,
+    .top-bar,
+    .search-bar,
+    .search-wrap,
+    .carbon-widget,
+    .route-card,
+    .mode-tab,
+    .mode-tabs,
+    .nav-banner,
+    #navBanner,
+    #navManeuverCard,
+    #pendingStartCard,
+    .bottom-nav,
+    .chip,
+    .btn,
+    button,
+    .glass,
+    .gps-badge,
+    .weather-widget,
+    .alert-bar,
+    .suggestion-chip,
+    .panel,
+    .modal,
+    .toast {
+      transition:
+        background-color 0.4s ease,
+        background 0.4s ease,
+        color 0.35s ease,
+        border-color 0.35s ease,
+        box-shadow 0.4s ease,
+        opacity 0.3s ease;
+    }
+    /* Ne pas animer les tuiles carte (géré par filter) ni les marqueurs */
+    .leaflet-tile-pane {
+      transition: filter 0.55s ease !important;
+    }
+    .leaflet-marker-icon,
+    .leaflet-marker-shadow,
+    .leaflet-zoom-anim .leaflet-zoom-animated {
+      transition: none !important;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html.theme-animating,
+      html.theme-animating body,
+      html.theme-animating body *,
+      body,
+      .sheet,
+      .route-card,
+      .leaflet-tile-pane,
+      #themeFadeOverlay {
+        transition: none !important;
+      }
+    }
+
+    /* Fond body selon thème — crossfade via opacity overlay */
+    #themeFadeOverlay {
+      position: fixed;
+      inset: 0;
+      z-index: 9998;
+      pointer-events: none;
+      opacity: 0;
+      background: var(--bg, #0a1624);
+      transition: opacity 0.35s ease;
+    }
+    #themeFadeOverlay.show {
+      opacity: 0.22;
+    }
+
     /* ========== COULEUR DE BASE : bleu ciel #5BADE8 ========== */
+    html { color-scheme: light dark; }
     :root, [data-theme="ios"] {
       --bg: #5BADE8;
       --bg-elevated: rgba(255, 255, 255, 0.22);
@@ -867,6 +956,7 @@
       color: #f0f7fc;
     }
     #navManeuverCard.active { display: flex; }
+    #pendingStartCard.show { display: flex !important; }
     #navManeuverCard .man-icon {
       width: 52px; height: 52px;
       border-radius: 14px;
@@ -1222,6 +1312,14 @@
     </div>
     <div class="man-dist" id="manDist">—</div>
   </div>
+  <!-- Carte Démarrer (visible avant guidage, masquée après validation) -->
+  <div id="pendingStartCard" onclick="confirmPendingStart()" style="display:none;position:fixed;left:12px;right:12px;bottom:calc(100px + env(safe-area-inset-bottom));z-index:1200;background:var(--bg-card);border:1px solid var(--border);border-radius:18px;padding:12px 14px;box-shadow:0 12px 40px rgba(0,0,0,0.35);align-items:center;gap:12px;cursor:pointer;">
+    <div id="pendingStartIcon" style="width:48px;height:48px;border-radius:14px;background:#2563eb;color:#fff;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">▶</div>
+    <div style="flex:1;min-width:0;">
+      <div id="pendingStartTitle" style="font-weight:800;font-size:16px;color:var(--text);">Démarrer la navigation</div>
+      <div id="pendingStartSub" style="font-size:13px;color:var(--text-muted);margin-top:2px;">—</div>
+    </div>
+  </div>
   <div id="map3d"></div>
   <div id="mapGoogle"></div>
 
@@ -1540,7 +1638,11 @@
       // '' = même origine (Vercel / backend local :3001). Sinon localhost:3001 en dev fichier.
       // Backend Skånetrafiken (ResRobot + Trafiklab Realtime). '' = même origine.
       // Sur Netlify : mets l'URL Vercel dans Réglages (ex. https://vagvis.vercel.app)
-      apiBase: (typeof location !== 'undefined' && (location.port === '3001' || /vercel\.app$/i.test(location.hostname)))
+      apiBase: (typeof location !== 'undefined' && (
+        location.port === '3001' ||
+        /\.(netlify\.app|vercel\.app)$/i.test(location.hostname) ||
+        (location.protocol.startsWith('http') && (location.port === '' || location.port === '80' || location.port === '443') && location.hostname !== 'localhost')
+      ))
         ? ''
         : (typeof location !== 'undefined' && location.protocol.startsWith('http') && location.port !== '' && location.port !== '80' && location.port !== '443'
             ? 'http://localhost:3001' : ''),
@@ -1707,7 +1809,12 @@
       const token = CONFIG.mapboxToken;
       const light = mapLightMode || 'clair';
       const wantLightTiles = (light === 'clair' || light === 'pastel' || light === 'facebook');
-      const wantDarkTiles = (light === 'sombre') || (light === 'auto' && theme === 'dark' && !wantLightTiles);
+      const nightNow = (typeof isNightInSkane === 'function') ? isNightInSkane() : false;
+      const lowLux = (typeof window.__vagvisLux === 'number' && window.__vagvisLux < 30);
+      const sysDark = (typeof systemPrefersDark === 'function') ? systemPrefersDark() : false;
+      const wantDarkTiles = (light === 'sombre') ||
+        (light === 'auto' && (nightNow || lowLux || sysDark || theme === 'dark'));
+      // auto : sombre si nuit Skåne, lux faible, prefers-color-scheme: dark, ou thème UI dark
 
       if (token && typeof token === 'string' && token.startsWith('pk.')) {
         let styleId;
@@ -1737,6 +1844,7 @@
         };
       }
       if (wantDarkTiles) {
+        // Teinte sombre premium (type capture VāgVis / Google night)
         return {
           url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
           options: { maxZoom: 19, maxNativeZoom: 16, attribution: 'Tiles © Esri' }
@@ -2036,10 +2144,7 @@
         filter: 'brightness(1.1) contrast(1.08) saturate(0.9)',
         wash: 'none'
       },
-      dark: {
-        filter: 'brightness(1.1) contrast(1.08) saturate(0.9)',
-        wash: 'none'
-      },
+      dark: { filter: 'brightness(0.95) contrast(1.05) saturate(0.9)' },
       none: { filter: 'none', wash: 'none' }
     };
 
@@ -2049,7 +2154,13 @@
       const pane = document.querySelector('.leaflet-tile-pane');
       let presetName = mapFilterPreset || 'clair';
       if (type === 'satellite') presetName = 'none';
-      else if ((mapLightMode || 'clair') === 'sombre') presetName = 'dark';
+      else if ((mapLightMode || 'auto') === 'sombre') presetName = 'dark';
+      else if (mapLightMode === 'auto') {
+        const night = (typeof isNightInSkane === 'function') && isNightInSkane();
+        const lowLux = (typeof window.__vagvisLux === 'number' && window.__vagvisLux < 30);
+        const sysDark = (typeof systemPrefersDark === 'function') && systemPrefersDark();
+        presetName = (night || lowLux || sysDark) ? 'dark' : 'clair';
+      }
       else if (mapLightMode === 'clair' || mapLightMode === 'pastel' || mapLightMode === 'facebook') {
         if (presetName === 'dark' || presetName === 'sombre') {
           presetName = mapLightMode === 'pastel' ? 'pastel' : (mapLightMode === 'facebook' ? 'facebook' : 'clair');
@@ -2060,7 +2171,7 @@
       const preset = MAP_FILTER_PRESETS[presetName] || MAP_FILTER_PRESETS.clair;
       if (pane) {
         pane.style.filter = preset.filter;
-        pane.style.transition = 'filter 0.35s ease';
+        pane.style.transition = 'filter 0.55s ease';
       }
       let wash = document.getElementById('mapColorWash');
       if (!wash) {
@@ -2093,13 +2204,24 @@
     let snapToneActive = false;
     function setMapLightMode(mode) {
       const allowed = ['clair', 'pastel', 'facebook', 'sombre', 'auto'];
-      if (!allowed.includes(mode)) mode = 'clair';
+      if (!allowed.includes(mode)) mode = 'auto';
+      document.documentElement.classList.add('theme-animating');
+      clearTimeout(window.__mapLightAnimTimer);
+      window.__mapLightAnimTimer = setTimeout(() => {
+        document.documentElement.classList.remove('theme-animating');
+      }, 500);
       mapLightMode = mode;
       localStorage.setItem('vagvis-map-light', mode);
       if (mode === 'clair') mapFilterPreset = 'clair';
       else if (mode === 'pastel') mapFilterPreset = 'pastel';
       else if (mode === 'facebook') mapFilterPreset = 'facebook';
       else if (mode === 'sombre') mapFilterPreset = 'dark';
+      else if (mode === 'auto') {
+        const night = (typeof isNightInSkane === 'function') && isNightInSkane();
+        const lowLux = (typeof window.__vagvisLux === 'number' && window.__vagvisLux < 30);
+        const sysDark = (typeof systemPrefersDark === 'function') && systemPrefersDark();
+        mapFilterPreset = (night || lowLux || sysDark) ? 'dark' : 'clair';
+      }
       localStorage.setItem('vagvis-map-filter', mapFilterPreset);
       applyMapTiles();
       updateLightButton();
@@ -2110,7 +2232,7 @@
     window.setMapLightMode = setMapLightMode;
 
     function cycleMapLight() {
-      const order = ['clair', 'pastel', 'facebook', 'sombre'];
+      const order = ['auto', 'sombre', 'clair', 'pastel', 'facebook'];
       const i = order.indexOf(mapLightMode);
       setMapLightMode(order[(i + 1) % order.length]);
     }
@@ -2130,7 +2252,7 @@
       const cfg = getTileConfig(theme === 'ios' ? 'ios' : theme, mapType);
       if (tileLayer && map) map.removeLayer(tileLayer);
       // Rendu « Snap Map » sur la carte claire (OpenStreetMap recolorée) ; sinon tuiles normales
-      snapToneActive = (mapLightMode || 'clair') === 'clair' && (theme === 'ios' || theme === 'light' || theme === 'root') && mapType !== 'satellite'
+      snapToneActive = ['clair', 'auto'].includes(mapLightMode || 'clair') && (theme === 'ios' || theme === 'light' || theme === 'root') && mapType !== 'satellite'
         && /tile\.openstreetmap\.org/.test(cfg.url) && !snapToneDisabled();
       tileLayer = (snapToneActive ? new SnapTileLayer(cfg.url, cfg.options) : L.tileLayer(cfg.url, cfg.options)).addTo(map);
       applyMapFilter(theme, mapType);
@@ -3134,6 +3256,7 @@
 
       // Centrer la carte sur le POI
       map.setView([poi.lat, poi.lng], (poi.type === 'school' || poi.address) ? 18 : 16);
+      try { if (container) loadRealTransitForAddress(poi.lat, poi.lng, mode, container); } catch (_) {}
       routeLayer.clearLayers();
       L.circleMarker([poi.lat, poi.lng], {
         radius: 10, color: '#5eb6f0', fillColor: '#5eb6f0', fillOpacity: 0.3, weight: 2
@@ -3215,19 +3338,27 @@
     }
 
     /** Grands hubs Skånetrafiken (départs + ancrage TC) */
+    // Répertoire mobilité Skåne (inspiré Guide Mobilité & Sécurité)
     const TRANSIT_HUBS = [
-      { name: 'Malmö C', lat: 55.6095, lng: 13.0007 },
-      { name: 'Triangeln', lat: 55.5950, lng: 13.0009 },
-      { name: 'Hyllie', lat: 55.5623, lng: 12.9760 },
-      { name: 'Södervärn', lat: 55.5890, lng: 13.0030 },
-      { name: 'Värnhem', lat: 55.6055, lng: 13.0250 },
-      { name: 'Lindängen', lat: 55.5550, lng: 13.0120 },
-      { name: 'Rosengård', lat: 55.5870, lng: 13.0350 },
-      { name: 'Lund C', lat: 55.7058, lng: 13.1869 },
-      { name: 'Trelleborg C', lat: 55.3750, lng: 13.1570 },
-      { name: 'Helsingborg C', lat: 56.0465, lng: 12.6945 },
-      { name: 'Ystad', lat: 55.4297, lng: 13.8201 },
-      { name: 'Kristianstad C', lat: 56.0294, lng: 14.1567 }
+      { id: 'malmo_c', name: 'Malmö C', queryName: 'Malmö C', city: 'Malmö', type: 'train', lat: 55.6092, lng: 13.0007, apiId: '740000003', info: 'Gare principale — Pågatåg, Öresundståg' },
+      { id: 'triangeln', name: 'Triangeln', queryName: 'Triangeln', city: 'Malmö', type: 'train', lat: 55.5936, lng: 13.0017, info: 'Gare souterraine — centre & hôpital' },
+      { id: 'hyllie', name: 'Hyllie', queryName: 'Hyllie', city: 'Malmö', type: 'train', lat: 55.5637, lng: 12.9748, info: 'Porte Øresund & Copenhague' },
+      { id: 'sodervarn', name: 'Södervärn', queryName: 'Södervärn', city: 'Malmö', type: 'bus', lat: 55.5903, lng: 13.0050, info: 'Pôle bus régionaux & urbains sud' },
+      { id: 'varnhem', name: 'Värnhem', queryName: 'Värnhem', city: 'Malmö', type: 'bus', lat: 55.6115, lng: 13.0256, info: 'Carrefour bus nord-est Malmö' },
+      { id: 'gustav_adolf', name: 'Gustav Adolfs torg', queryName: 'Gustav Adolfs torg', city: 'Malmö', type: 'bus', lat: 55.6039, lng: 13.0005, info: 'Hub bus centre-ville' },
+      { id: 'lindangen', name: 'Lindängen', queryName: 'Lindängen', city: 'Malmö', type: 'bus', lat: 55.5550, lng: 13.0120, info: 'Sud Malmö — Bus 8 / 33' },
+      { id: 'rosengard', name: 'Rosengård', queryName: 'Rosengård', city: 'Malmö', type: 'bus', lat: 55.5870, lng: 13.0350, info: 'Est Malmö' },
+      { id: 'lund_c', name: 'Lund C', queryName: 'Lund C', city: 'Lund', type: 'train', lat: 55.7074, lng: 13.1877, info: 'Gare centrale Lund' },
+      { id: 'helsingborg_c', name: 'Helsingborg C', queryName: 'Helsingborg C', city: 'Helsingborg', type: 'train', lat: 56.0467, lng: 12.6945, info: 'Train, bus & ferries' },
+      { id: 'kristianstad_c', name: 'Kristianstad C', queryName: 'Kristianstad C', city: 'Kristianstad', type: 'train', lat: 56.0294, lng: 14.1567, info: 'Est Skåne' },
+      { id: 'ystad', name: 'Ystad', queryName: 'Ystad station', city: 'Ystad', type: 'train', lat: 55.4295, lng: 13.8200, info: 'Sud — Pågatåg' },
+      { id: 'trelleborg_c', name: 'Trelleborg C', queryName: 'Trelleborg C', city: 'Trelleborg', type: 'train', lat: 55.3753, lng: 13.1568, info: 'Extrême sud Skåne' },
+      { id: 'landskrona', name: 'Landskrona', queryName: 'Landskrona station', city: 'Landskrona', type: 'train', lat: 55.8698, lng: 12.8568, info: 'Côte ouest' },
+      { id: 'angelholm', name: 'Ängelholm', queryName: 'Ängelholm station', city: 'Ängelholm', type: 'train', lat: 56.2428, lng: 12.8632, info: 'Nord-ouest Skåne' },
+      { id: 'eslov', name: 'Eslöv', queryName: 'Eslöv station', city: 'Eslöv', type: 'train', lat: 55.8391, lng: 13.3039, info: 'Södra stambanan' },
+      { id: 'hassleholm', name: 'Hässleholm C', queryName: 'Hässleholm C', city: 'Hässleholm', type: 'train', lat: 56.1589, lng: 13.7668, info: 'Nœud nord Skåne' },
+      { id: 'bike_ribban', name: 'Ribersborg (vélo)', queryName: null, city: 'Malmö', type: 'bike', lat: 55.5955, lng: 12.9698, info: 'Piste cyclable littorale' },
+      { id: 'bike_lund', name: 'Axe Malmö–Lund (vélo)', queryName: null, city: 'Malmö–Lund', type: 'bike', lat: 55.6550, lng: 13.0950, info: 'Voie cyclable interurbaine' }
     ];
 
     function nearestTransitHub(lat, lng) {
@@ -3298,16 +3429,27 @@
     function resolveApiBase() {
       if (CONFIG.backendUrl) return String(CONFIG.backendUrl).replace(/\/$/, '');
       if (CONFIG.apiBase) return String(CONFIG.apiBase).replace(/\/$/, '');
-      if (typeof location !== 'undefined' && location.port === '3001') return '';
+      if (typeof location !== 'undefined') {
+        if (location.port === '3001') return '';
+        // Netlify / Vercel : mêmes fonctions sur l'origine
+        if (/\.(netlify\.app|vercel\.app)$/i.test(location.hostname)) return '';
+        if (location.protocol === 'https:' && location.hostname !== 'localhost') return '';
+      }
       return '';
     }
 
     /** ResRobot via backend /api/trip (clé RESROBOT_KEY côté serveur) */
     async function fetchResrobotRoutes(toLat, toLng) {
       const base = resolveApiBase();
-      if (!base && !(typeof location !== 'undefined' && (location.port === '3001' || /netlify\.app$|vercel\.app$/i.test(location.hostname)))) {
-        // Pas de backend configuré
-        return { ok: false, code: 'NO_BACKEND', error: 'Pas de backend', message: 'Backend ResRobot non configuré', routes: [] };
+      // '' = même origine (Netlify functions / Vercel / backend :3001)
+      const sameOriginOk = typeof location !== 'undefined' && (
+        location.port === '3001' ||
+        /^(localhost|127\.0\.0\.1)$/i.test(location.hostname) ||
+        /\.(netlify\.app|vercel\.app)$/i.test(location.hostname) ||
+        location.protocol === 'https:'
+      );
+      if (!base && !sameOriginOk) {
+        return { ok: false, code: 'NO_BACKEND', error: 'Pas de backend', message: 'Backend Skånetrafiken non configuré — indiquez l\'URL dans Réglages', routes: [] };
       }
       const q = new URLSearchParams({
         fromLat: String(userLat),
@@ -3385,8 +3527,11 @@
       routeLayer.clearLayers();
       showToast('Calcul de l\'itinéraire…');
 
-      const profile = mode === 'bike' ? 'bike' : mode === 'walk' ? 'foot' : 'foot';
-      // Pour bus : trajet à pied vers l'arrêt le plus proche approximatif + ligne droite conceptuelle
+      // Bus/train : réseau routier (driving) — le GPS suit le véhicule sur la chaussée
+      // Marche = foot, vélo = bike
+      const profile = mode === 'bike' ? 'bike'
+        : (mode === 'bus' || mode === 'train') ? 'driving'
+        : 'foot';
       const osrm = await fetchOsrmRoute(userLat, userLng, toLat, toLng, profile);
 
       const colors = { bike: '#d97706', bus: '#2563eb', walk: '#16a34a', train: '#7c3aed' };
@@ -3476,6 +3621,10 @@
         expandSheet();
         document.getElementById('tabRoutes')?.click();
       }
+      // Carte flottante ▶ Démarrer (masquée seulement après validation)
+      if (!navActive) {
+        showPendingStart(toLat, toLng, mode, minutes, (document.getElementById('searchInput')||{}).value || 'Destination');
+      }
 
       return { minutes, distLabel, coords: latlngs, steps: osrm?.steps || [] };
     }
@@ -3488,13 +3637,38 @@
 
     function setTheme(theme, opts) {
       const fromAuto = opts && opts.fromAuto;
-      document.documentElement.setAttribute('data-theme', theme);
+      const prev = document.documentElement.getAttribute('data-theme');
+      const html = document.documentElement;
+      // Transition fluide (sauf premier rendu)
+      if (prev && prev !== theme) {
+        html.classList.add('theme-animating');
+        let fade = document.getElementById('themeFadeOverlay');
+        if (!fade) {
+          fade = document.createElement('div');
+          fade.id = 'themeFadeOverlay';
+          document.body.appendChild(fade);
+        }
+        fade.classList.add('show');
+        clearTimeout(window.__themeAnimTimer);
+        window.__themeAnimTimer = setTimeout(() => {
+          html.classList.remove('theme-animating');
+          fade.classList.remove('show');
+        }, 480);
+      }
+      html.setAttribute('data-theme', theme);
       localStorage.setItem('vagvis-theme', theme);
       if (!fromAuto) {
         // Choix manuel → désactive l'auto jusqu'à réactivation
         localStorage.setItem('vagvis-theme-auto', '0');
       }
-      if (map) applyMapTiles();
+      // Légère temporisation pour laisser le CSS interpoler avant changement de tuiles
+      if (map) {
+        if (prev && prev !== theme) {
+          setTimeout(() => { try { applyMapTiles(); } catch (_) {} }, 80);
+        } else {
+          applyMapTiles();
+        }
+      }
 
       const btn = document.getElementById('themeToggle');
       if (btn) {
@@ -3561,16 +3735,29 @@
     }
 
     /** Thème suggéré selon jour / nuit / obscurité */
-    function suggestedThemeFromEnvironment(illuminance) {
-      // Capteur de lumière ambiante (lux) si dispo
-      if (typeof illuminance === 'number' && !isNaN(illuminance)) {
-        if (illuminance < 15) return 'dark';       // obscurité
-        if (illuminance < 60) return isNightInSkane() ? 'dark' : 'ios'; // pénombre
-        return 'ios'; // jour clair → ciel
+    function systemPrefersDark() {
+      try {
+        return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      } catch (_) {
+        return false;
       }
+    }
+
+    function suggestedThemeFromEnvironment(illuminance) {
+      // 1) Capteur lux si dispo (priorité haute)
+      if (typeof illuminance === 'number' && !isNaN(illuminance)) {
+        if (illuminance < 15) return 'dark';
+        if (illuminance < 60) return isNightInSkane() || systemPrefersDark() ? 'dark' : 'ios';
+        // Très lumineux : rester clair même si OS en dark (sauf nuit Skåne)
+        if (illuminance > 200 && !isNightInSkane()) return 'ios';
+      }
+      // 2) Nuit astronomique Skåne
       if (isNightInSkane()) return 'dark';
+      // 3) Préférence système (iOS/Android/macOS)
+      if (systemPrefersDark()) return 'dark';
+      // 4) Crépuscule → ciel iOS
       if (isTwilightInSkane()) return 'ios';
-      return 'ios'; // journée → fond ciel lisible
+      return 'ios';
     }
 
     let ambientLightSensor = null;
@@ -3581,13 +3768,30 @@
       const theme = suggestedThemeFromEnvironment(
         typeof window.__vagvisLux === 'number' ? window.__vagvisLux : undefined
       );
-      if (theme === lastAutoTheme &&
-          document.documentElement.getAttribute('data-theme') === theme) return;
-      lastAutoTheme = theme;
-      setTheme(theme, { fromAuto: true });
-      localStorage.setItem('vagvis-theme-auto', '1');
-      if (reason === 'init') {
-        showToast(theme === 'dark' ? 'Mode nuit (auto)' : 'Mode jour (auto)');
+      const themeChanged = !(theme === lastAutoTheme &&
+          document.documentElement.getAttribute('data-theme') === theme);
+      if (themeChanged) {
+        lastAutoTheme = theme;
+        setTheme(theme, { fromAuto: true });
+        localStorage.setItem('vagvis-theme-auto', '1');
+      }
+      // Carte auto : sombre si nuit / OS dark / lux faible
+      if ((mapLightMode || 'auto') === 'auto') {
+        const night = (typeof isNightInSkane === 'function') && isNightInSkane();
+        const lowLux = (typeof window.__vagvisLux === 'number' && window.__vagvisLux < 30);
+        const sysDark = systemPrefersDark();
+        const wantDark = !!(night || lowLux || sysDark || theme === 'dark');
+        const nextPreset = wantDark ? 'dark' : 'clair';
+        if (mapFilterPreset !== nextPreset || themeChanged) {
+          mapFilterPreset = nextPreset;
+          localStorage.setItem('vagvis-map-filter', mapFilterPreset);
+          try { applyMapTiles(); updateLightButton(); } catch (_) {}
+        }
+        lastMapNight = wantDark;
+      }
+      if (reason === 'init' || reason === 'system') {
+        const dark = theme === 'dark';
+        showToast(dark ? 'Mode sombre (auto · système / nuit)' : 'Mode clair (auto · jour)');
       }
     }
 
@@ -3599,12 +3803,52 @@
           window.__vagvisLux = ambientLightSensor.illuminance;
           if (localStorage.getItem('vagvis-theme-auto') !== '0') {
             applyAutoTheme('sensor');
+          } else if ((mapLightMode || 'auto') === 'auto') {
+            // Même sans thème UI auto : bascule carte jour/nuit
+            try { applyMapTiles(); } catch (_) {}
           }
         });
         ambientLightSensor.addEventListener('error', () => {});
         ambientLightSensor.start();
       } catch (_) { /* permission / unsupported */ }
     }
+
+    // Vérifie le crépuscule Skåne toutes les 3 min (carte auto → sombre)
+    let lastMapNight = null;
+    function syncMapLightToDayNight() {
+      if ((mapLightMode || 'auto') !== 'auto') return;
+      const night = (typeof isNightInSkane === 'function') && isNightInSkane();
+      const lowLux = (typeof window.__vagvisLux === 'number' && window.__vagvisLux < 30);
+      const sysDark = (typeof systemPrefersDark === 'function') && systemPrefersDark();
+      const dark = !!(night || lowLux || sysDark);
+      if (lastMapNight === dark) return;
+      lastMapNight = dark;
+      mapFilterPreset = dark ? 'dark' : 'clair';
+      localStorage.setItem('vagvis-map-filter', mapFilterPreset);
+      try { applyMapTiles(); updateLightButton(); } catch (_) {}
+    }
+    try {
+      setInterval(syncMapLightToDayNight, 3 * 60 * 1000);
+      setTimeout(syncMapLightToDayNight, 2500);
+    } catch (_) {}
+
+    // Préférence système iOS/Android (prefers-color-scheme)
+    try {
+      if (window.matchMedia) {
+        const mq = window.matchMedia('(prefers-color-scheme: dark)');
+        const onScheme = () => {
+          if (localStorage.getItem('vagvis-theme-auto') !== '0') {
+            lastAutoTheme = null;
+            applyAutoTheme('system');
+          } else if ((mapLightMode || 'auto') === 'auto') {
+            lastMapNight = null;
+            syncMapLightToDayNight();
+          }
+        };
+        if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onScheme);
+        else if (typeof mq.addListener === 'function') mq.addListener(onScheme);
+      }
+    } catch (_) {}
 
     function enableThemeAuto() {
       localStorage.setItem('vagvis-theme-auto', '1');
@@ -4711,7 +4955,7 @@
           navPolyline.setLatLngs(coords);
           navPolyline.setStyle({
             color,
-            weight: 7,
+            weight: (mode === 'bus' || mode === 'train') ? 8 : 7,
             opacity: 0.95,
             dashArray: mode === 'walk' ? '8, 8' : null
           });
@@ -4750,7 +4994,9 @@
       navLastRerouteAt = now;
       try {
         const mode = navDest.mode || 'walk';
-        const profile = mode === 'bike' ? 'bike' : 'foot';
+        const profile = mode === 'bike' ? 'bike'
+          : (mode === 'bus' || mode === 'train') ? 'driving'
+          : 'foot';
         showToast(reason === 'off-route' ? 'Recalcul du trajet…' : 'Mise à jour de l\'itinéraire…');
         const osrm = await fetchOsrmRoute(userLat, userLng, navDest.lat, navDest.lng, profile);
         let coords;
@@ -4883,7 +5129,13 @@
       if (nextDistEl) nextDistEl.textContent = 'Dans ' + formatNavDist(nextStepDist);
       if (distEl) distEl.textContent = '📍 ' + formatNavDist(remain) + ' restants';
       if (etaEl) etaEl.textContent = '⏱ ~' + etaMin + ' min';
-      if (modeEl) modeEl.textContent = navDest.mode === 'bike' ? '🚲 Vélo' : navDest.mode === 'walk' ? '🚶 Marche' : '🚌 Trajet';
+      if (modeEl) {
+        modeEl.textContent = navDest.mode === 'bike' ? '🚲 Vélo'
+          : navDest.mode === 'walk' ? '🚶 Marche'
+          : navDest.mode === 'train' ? '🚆 Train'
+          : navDest.mode === 'bus' ? '🚌 Bus'
+          : '🚌 Trajet';
+      }
 
       // Guidage vocal : nouvelle consigne ou annonce de distance
       if (navVoiceOn && instr && !/^Vous êtes arrivé/i.test(instr)) {
@@ -4911,11 +5163,16 @@
         const mt = document.getElementById('manTitle');
         const ms = document.getElementById('manSub');
         const md = document.getElementById('manDist');
-        if (mi) mi.textContent = icon;
-        if (mt) mt.textContent = instr;
+        if (mi) {
+          mi.textContent = (icon === '▶' ? '↑' : icon);
+          mi.style.background = '';
+        }
+        if (mt) mt.textContent = (/^Départ\b/i.test(instr) ? (street ? 'Continuez sur ' + street : 'Suivez l\'itinéraire') : instr);
         if (ms) ms.textContent = street || (navDest.name || 'Destination');
         if (md) md.textContent = formatNavDist(nextStepDist);
       }
+      // Pendant le guidage actif : jamais la carte ▶ Démarrer
+      hidePendingStart();
 
       const dDest = distanceM(lat, lng, navDest.lat, navDest.lng);
       const arriveM = navDest.mode === 'walk' ? 22 : 35;
@@ -4942,16 +5199,22 @@
       updateGpsDisplay(userLat, userLng, acc, 'gps');
 
       // Orientation
-      // À pied : la boussole (deviceorientation) prime ; le GPS heading n'est fiable qu'en mouvement
       const spd = pos.coords.speed != null ? pos.coords.speed : 0;
+      window.__navSpeed = spd;
       const isWalk = navActive && navDest && navDest.mode === 'walk';
-      if (!isWalk && typeof pos.coords.heading === 'number' && !isNaN(pos.coords.heading) && spd > 0.4) {
+      const isTransit = navActive && navDest && (navDest.mode === 'bus' || navDest.mode === 'train');
+
+      // Bus/train en mouvement : le curseur suit le tracé (direction de la ligne)
+      if (isTransit && navCoords.length > 1 && spd > 2) {
+        const nearH = nearestPointOnRoute(userLat, userLng, navCoords);
+        const lookAhead = spd > 8 ? 6 : 3;
+        const next = navCoords[Math.min(nearH.index + lookAhead, navCoords.length - 1)];
+        setNavHeading(bearingBetween(userLat, userLng, next[0], next[1]));
+      } else if (!isWalk && typeof pos.coords.heading === 'number' && !isNaN(pos.coords.heading) && spd > 0.4) {
         setNavHeading(pos.coords.heading);
       } else if (isWalk && typeof pos.coords.heading === 'number' && !isNaN(pos.coords.heading) && spd > 0.8) {
-        // Marche rapide : mélange léger GPS
         setNavHeading(pos.coords.heading);
-      } else if (navActive && navCoords.length > 1 && !orientHandler) {
-        // Pas de boussole dispo → viser le tracé
+      } else if (navActive && navCoords.length > 1 && (isTransit || !orientHandler)) {
         const nearH = nearestPointOnRoute(userLat, userLng, navCoords);
         const next = navCoords[Math.min(nearH.index + 2, navCoords.length - 1)];
         setNavHeading(bearingBetween(userLat, userLng, next[0], next[1]));
@@ -4969,11 +5232,30 @@
           ensureNavPolyline(navCoords, (navDest && navDest.mode) || 'walk');
         }
 
+        // Bus/train : coller le curseur au tracé (comme Google Maps en voiture)
+        if (navDest && (navDest.mode === 'bus' || navDest.mode === 'train') && navCoords.length > 1) {
+          const snap = nearestPointOnRoute(userLat, userLng, navCoords);
+          if (snap.dist < 180 && userMarker) {
+            const pt = navCoords[snap.index];
+            userMarker.setLatLng([pt[0], pt[1]]);
+          }
+        }
+
         // Hors tracé → recalcul d'un nouveau chemin
         if (navCoords.length > 1 && !navRerouting) {
           const near = nearestPointOnRoute(userLat, userLng, navCoords);
-          const offM = (navDest && navDest.mode === 'walk') ? 45 : NAV_OFF_ROUTE_M;
-          if (near.dist > offM) {
+          // Bus/train : le GPS peut s'écarter du tracé (voies, arrêts) — seuil large
+          const m = navDest && navDest.mode;
+          const offM = m === 'walk' ? 45
+            : (m === 'bike') ? 70
+            : (m === 'bus' || m === 'train') ? 220
+            : NAV_OFF_ROUTE_M;
+          // Ne pas recalculer si on avance vite (dans un bus) sauf écart énorme
+          const spd = (typeof window.__navSpeed === 'number') ? window.__navSpeed : 0;
+          const busMoving = (m === 'bus' || m === 'train') && spd > 4; // ~15 km/h
+          if (near.dist > offM && !busMoving) {
+            recalculateNavRoute('off-route');
+          } else if (busMoving && near.dist > 450) {
             recalculateNavRoute('off-route');
           }
         }
@@ -5141,6 +5423,54 @@
       });
     }
 
+
+    // Destination calculée en attente de validation « Démarrer »
+    let pendingNav = null;
+
+    function showPendingStart(toLat, toLng, mode, minutes, label) {
+      pendingNav = {
+        lat: toLat,
+        lng: toLng,
+        mode: mode || 'walk',
+        minutes: minutes,
+        name: label || 'Destination'
+      };
+      const card = document.getElementById('pendingStartCard');
+      const title = document.getElementById('pendingStartTitle');
+      const sub = document.getElementById('pendingStartSub');
+      if (title) {
+        const street = (label || '').split(',')[0] || 'itinéraire';
+        title.textContent = 'Démarrer sur ' + street;
+      }
+      if (sub) {
+        const modeLab = mode === 'bike' ? 'Vélo' : mode === 'bus' ? 'Bus' : mode === 'train' ? 'Train' : 'Marche';
+        sub.textContent = (minutes ? minutes + ' min · ' : '') + modeLab + ' · appuyer pour lancer';
+      }
+      if (card && !navActive) {
+        card.classList.add('show');
+        card.style.display = 'flex';
+      }
+    }
+
+    function hidePendingStart() {
+      const card = document.getElementById('pendingStartCard');
+      if (card) {
+        card.classList.remove('show');
+        card.style.display = 'none';
+      }
+    }
+
+    function confirmPendingStart() {
+      if (!pendingNav) {
+        showToast("Calculez d'abord un itinéraire");
+        return;
+      }
+      const p = pendingNav;
+      hidePendingStart();
+      startNavigation(p.lat, p.lng, p.mode, p.name);
+    }
+    window.confirmPendingStart = confirmPendingStart;
+
     async function startNavigation(toLat, toLng, mode, name) {
       if (!navigator.geolocation) {
         showToast('GPS requis pour la navigation');
@@ -5170,16 +5500,24 @@
       navActive = true;
       navRerouting = false;
       navLastRerouteAt = 0;
+      hidePendingStart();
+      pendingNav = null;
+      try { document.getElementById('startNavPanel')?.remove(); } catch (_) {}
 
       // Tracé de navigation stable (ne disparaît pas)
       ensureNavPolyline(navCoords, mode || 'walk');
 
-      // Orientation initiale vers le tracé
+      // Orientation initiale vers le tracé + flèche guidage
       if (navCoords.length > 1) {
         const ni = Math.min(2, navCoords.length - 1);
         setNavHeading(bearingBetween(userLat, userLng, navCoords[ni][0], navCoords[ni][1]));
       }
       setNavCursorIcon(navHeading);
+      // Forcer le curseur flèche (z-index haut)
+      if (userMarker) {
+        try { userMarker.setZIndexOffset(1000); } catch (_) {}
+        setNavCursorIcon(navHeading || 0);
+      }
       if (accuracyCircle && map) map.removeLayer(accuracyCircle);
       accuracyCircle = L.circle([userLat, userLng], {
         radius: 25, color: '#3b9ee0', weight: 1, fillColor: '#3b9ee0', fillOpacity: 0.12
@@ -5223,13 +5561,19 @@
         if (first) speakNavInstruction(first, { force: true });
         else speakNavInstruction('Navigation démarrée. Suivez l\'itinéraire.', { force: true });
       }
-      showToast((mode === 'walk')
-        ? (isAppOnline()
-            ? '🚶 Navigation à pied — suivez le curseur et la boussole'
-            : '🚶 Guidage hors ligne (trajet mémorisé)')
-        : (isAppOnline()
-            ? 'Navigation démarrée — suivez le curseur'
-            : '📴 Guidage hors ligne — trajet mémorisé'));
+      if (mode === 'walk') {
+        showToast(isAppOnline()
+          ? '🚶 Navigation à pied — suivez le curseur et la boussole'
+          : '🚶 Guidage hors ligne (trajet mémorisé)');
+      } else if (mode === 'bus' || mode === 'train') {
+        showToast(isAppOnline()
+          ? '🚌 Guidage — le curseur suit le tracé sur la route (réseau Skåne)'
+          : '🚌 Guidage hors ligne — tracé mémorisé');
+      } else if (mode === 'bike') {
+        showToast('🚲 Navigation vélo démarrée');
+      } else {
+        showToast(isAppOnline() ? 'Navigation démarrée — suivez le curseur' : '📴 Guidage hors ligne');
+      }
     }
 
     function stopNavigation() {
@@ -5296,7 +5640,23 @@
         { name: 'Copenhague', type: 'city', label: 'Danemark', emoji: '🇩🇰', lat: 55.6761, lng: 12.5683, action: 'route' },
         { name: 'Köpenhamn H', type: 'station', label: 'Gare', emoji: '🚉', lat: 55.6728, lng: 12.5645, action: 'route' }
       );
-      // POIs
+      
+      // Hubs Skåne (gares / bus / vélo)
+      if (typeof TRANSIT_HUBS !== 'undefined') {
+        TRANSIT_HUBS.forEach(h => {
+          items.push({
+            name: h.name,
+            type: h.type === 'bike' ? 'bike' : (h.type === 'bus' ? 'busstop' : 'trainstop'),
+            label: (h.city ? h.city + ' · ' : '') + (h.info || 'Transport'),
+            emoji: h.type === 'bike' ? '🚲' : (h.type === 'bus' ? '🚏' : '🚉'),
+            lat: h.lat, lng: h.lng,
+            action: 'hub',
+            id: h.id || h.name,
+            searchText: [h.name, h.queryName, h.city, h.info, h.type].filter(Boolean).join(' ')
+          });
+        });
+      }
+// POIs
       POIS.forEach(p => {
         const emojiMap = { park: '🌳', beach: '🏖️', restaurant: '🍽️', school: '🎓', leisure: '🎯', hotel: '🏨', stadium: '🏟️', busstop: '🚏', trainstop: '🚉', metro: '🚇' };
         items.push({
@@ -5850,8 +6210,13 @@
         <div style="animation:fadeIn 0.3s ease;">
           <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;">📍 ${name}</div>
           <div style="font-size:13px;font-weight:600;color:var(--text-muted);margin-bottom:10px;text-transform:uppercase;letter-spacing:0.4px;">Y aller — ${mode === 'all' ? 'tous modes' : mode}</div>
+          <button type="button" onclick="event.stopPropagation();showPendingStart(${lat},${lng},'walk',${walkMin},'${name.replace(/'/g, "\'")}');drawCalculatedRoute(${lat},${lng},'walk',${walkMin});"
+            style="width:100%;background:#2563eb;color:white;border:none;border-radius:14px;padding:14px;font-weight:800;font-size:15px;cursor:pointer;margin-bottom:12px;display:flex;align-items:center;justify-content:center;gap:10px;">
+            <span style="font-size:18px;">▶</span> Démarrer la navigation
+          </button>
           ${cards.join('') || '<div class="state-message"><p>Aucun itinéraire pour ce mode</p></div>'}
         </div>`;
+      showPendingStart(lat, lng, 'walk', walkMin, name);
       // Vrais horaires (numéro de ligne, heures) si le service ResRobot est configuré
       loadRealTransitForAddress(lat, lng, mode, container);
     }
@@ -5895,7 +6260,7 @@
       wrap.insertAdjacentHTML('beforeend', '<div style="font-size:11px;color:var(--text-muted);text-align:center;padding:8px 0 4px;">Horaires réels · Trafiklab ResRobot</div>');
     }
 
-    async function goToAddress(lat, lng, mode, minutes) {
+async function goToAddress(lat, lng, mode, minutes) {
       await drawCalculatedRoute(lat, lng, mode, minutes);
     }
 
@@ -5919,6 +6284,11 @@
         return;
       }
 
+      if (action === 'hub' && lat && lng) {
+        openAddress(name, lat, lng);
+        try { renderDepartures(name); } catch (_) {}
+        return;
+      }
       if (action === 'address' && lat && lng) {
         openAddress(name, lat, lng);
         return;
@@ -6861,6 +7231,16 @@ function renderRoutes(routes) {
               `).join('')}
             </div>
 
+            <div style="font-size:14px;font-weight:700;margin-bottom:10px;">💡 Astuces & civilité (Skåne)</div>
+            <div id="newcomersTipsInline" style="margin-bottom:14px;">
+              ${(typeof NEWCOMERS_GUIDE !== 'undefined' ? NEWCOMERS_GUIDE : []).map(item => `
+                <div class="route-card" style="margin-bottom:8px;padding:12px 14px;">
+                  <div style="font-weight:700;font-size:13px;margin-bottom:4px;">${item.title}</div>
+                  <div style="font-size:12px;color:var(--text-secondary);line-height:1.45;">${item.text}</div>
+                </div>
+              `).join('')}
+            </div>
+
             <div style="font-size:14px;font-weight:700;margin-bottom:10px;">🚌 Premiers trajets</div>
             <div style="font-size:13px;color:var(--text-secondary);line-height:1.55;margin-bottom:14px;">
               1. Installez l’app <strong>Skånetrafiken</strong><br>
@@ -7066,6 +7446,7 @@ function renderRoutes(routes) {
         userLng = lng;
         if (userMarker) userMarker.setLatLng([lat, lng]);
         updateGpsDisplay(lat, lng, null, 'gps');
+        showToast('🚨 Position partagée — Urgence : 112');
 
         let nearest = MAIN_STATIONS[0];
         let minD = Infinity;
@@ -7162,29 +7543,72 @@ function renderRoutes(routes) {
       },
       panic: {
         title: 'Vous êtes en sécurité',
-        text: 'Dirigez-vous vers la gare indiquée. Les écrans jaunes affichent les prochains départs. Le personnel Skånetrafiken peut vous aider.'
+        text: 'Dirigez-vous vers la gare indiquée. Les écrans jaunes affichent les prochains départs. Urgence vitale : composez le 112.'
       },
       bus: {
         title: 'Dans le bus',
-        text: 'Montez par la porte avant, montrez votre billet/pass. Laissez descendre avant d’entrer. On parle souvent à voix basse.'
+        text: 'Montez par la porte avant, montrez votre billet/pass. Laissez descendre avant d’entrer. Volume sonore discret.'
       },
       train: {
         title: 'Dans le train (Pågatåg / Öresundståg)',
-        text: 'Réservez un siège si indiqué. Gardez votre billet accessible. Vers Copenhague, préparez un titre valide des deux côtés (Öresund).'
+        text: 'Gardez votre billet accessible. Vers Copenhague, titre valide des deux côtés (Öresund). Laissez descendre avant de monter.'
       },
       bike: {
         title: 'Vélo & trottinette',
-        text: 'Pistes cyclables prioritaires. Casque recommandé. Ne roulez pas sur les trottoirs. Stationnez dans les zones prévues.'
+        text: 'Pistes cyclables prioritaires. Éclairage avant/arrière. Ne roulez pas sur les trottoirs. Signalez vos changements de direction.'
       },
       oeresund: {
         title: 'Malmö ↔ Copenhague',
-        text: 'Öresundståg relie Malmö C / Hyllie à København H. Un billet ou pass valide pour le trajet transfrontalier est obligatoire. Prix affichés en SEK et DKK.'
+        text: 'Öresundståg : Malmö C / Hyllie → København H. Billet ou pass transfrontalier obligatoire. Prix en SEK et DKK.'
+      },
+      billets: {
+        title: 'Billets & applications',
+        text: 'Privilégiez le paiement sans contact ou l’app Skånetrafiken avant de monter. Pas de paiement cash à bord dans la plupart des bus.'
+      },
+      meteo: {
+        title: 'Habillement & météo Skåne',
+        text: 'Le vent côtier rend la température ressentie plus fraîche : superposez les couches et gardez le téléphone au chaud.'
+      },
+      offline: {
+        title: 'Hors ligne',
+        text: 'Téléchargez vos titres et notez vos points de repère avant de partir sans batterie ou sans réseau. VāgVis mémorise le trajet en cours.'
+      },
+      file: {
+        title: 'File d’attente',
+        text: 'Laissez toujours descendre les passagers avant de monter. Formez une file ordonnée aux portes.'
+      },
+      calme: {
+        title: 'Calme à bord',
+        text: 'Volume discret, écouteurs obligatoires pour la musique. Évitez de bloquer les sièges avec vos sacs.'
       }
     };
 
+    const NEWCOMERS_GUIDE = [
+      CIVILITY_TIPS.billets,
+      CIVILITY_TIPS.bike,
+      CIVILITY_TIPS.meteo,
+      CIVILITY_TIPS.offline,
+      CIVILITY_TIPS.file,
+      CIVILITY_TIPS.calme,
+      CIVILITY_TIPS.default,
+      CIVILITY_TIPS.oeresund
+    ];
+
     let civilityTimer = null;
 
-    function showCivilityTip(key = 'default') {
+    
+    function renderGuideContent(containerId) {
+      const el = document.getElementById(containerId);
+      if (!el) return;
+      el.innerHTML = (NEWCOMERS_GUIDE || []).map(item =>
+        `<div class="route-card" style="margin-bottom:8px;padding:12px;">
+          <div style="font-weight:800;margin-bottom:4px;">${item.title}</div>
+          <div style="font-size:13px;color:var(--text-secondary);line-height:1.45;">${item.text}</div>
+        </div>`
+      ).join('');
+    }
+
+function showCivilityTip(key = 'default') {
       const tip = CIVILITY_TIPS[key] || CIVILITY_TIPS.default;
       const box = document.getElementById('civilityTip');
       if (!box) return;
