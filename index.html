@@ -2252,7 +2252,7 @@
       const cfg = getTileConfig(theme === 'ios' ? 'ios' : theme, mapType);
       if (tileLayer && map) map.removeLayer(tileLayer);
       // Rendu « Snap Map » sur la carte claire (OpenStreetMap recolorée) ; sinon tuiles normales
-      snapToneActive = ['clair', 'auto'].includes(mapLightMode || 'clair') && (theme === 'ios' || theme === 'light' || theme === 'root') && mapType !== 'satellite'
+      snapToneActive = ['clair', 'auto'].includes(mapLightMode || 'clair') && mapType !== 'satellite'
         && /tile\.openstreetmap\.org/.test(cfg.url) && !snapToneDisabled();
       tileLayer = (snapToneActive ? new SnapTileLayer(cfg.url, cfg.options) : L.tileLayer(cfg.url, cfg.options)).addTo(map);
       applyMapFilter(theme, mapType);
@@ -4895,6 +4895,7 @@
 
     function stepInstruction(step) {
       if (!step) return 'Continuez tout droit';
+      if (step.text) return step.text;
       const t = (step.instruction || step.type || '').toLowerCase();
       const name = step.name ? ` sur ${step.name}` : '';
       const mod = (step.modifier || '').toLowerCase();
@@ -4924,6 +4925,7 @@
 
     function stepIcon(step) {
       if (!step) return '↑';
+      if (step.icon) return step.icon;
       const t = (step.instruction || step.type || '').toLowerCase();
       const mod = (step.modifier || '').toLowerCase();
       if (t === 'arrive' || t === 'destination') return '🏁';
@@ -4936,6 +4938,50 @@
       if (mod.includes('right')) return '↱';
       if (t === 'turn') return '↗';
       return '↑';
+    }
+
+    // ===== Transports en commun : on suit le VRAI trajet du bus (ResRobot), sans recalcul « voiture » =====
+    function polyLen(pts) {
+      let d = 0;
+      for (let i = 0; i < pts.length - 1; i++) d += distanceM(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
+      return d;
+    }
+    function legPoints(leg) {
+      if (leg.polyline && leg.polyline.length > 1) return leg.polyline;
+      if ([leg.fromLat, leg.fromLng, leg.toLat, leg.toLng].every(Number.isFinite)) return [[leg.fromLat, leg.fromLng], [leg.toLat, leg.toLng]];
+      return null;
+    }
+    function buildTransitNav(route) {
+      if (!route || !Array.isArray(route.legs) || !route.legs.length) return null;
+      const coords = [];
+      const steps = [];
+      let ok = true;
+      route.legs.forEach((leg) => {
+        const pts = legPoints(leg);
+        if (!pts) { ok = false; return; }
+        pts.forEach((p) => {
+          const last = coords[coords.length - 1];
+          if (!last || last[0] !== p[0] || last[1] !== p[1]) coords.push(p);
+        });
+        const dist = Math.max(30, polyLen(pts));
+        if (leg.type === 'walk') {
+          steps.push({ instruction: 'transit', text: "Marchez jusqu'à " + (leg.to || "l'arrêt"), icon: '🚶', name: leg.to || '', distance: dist, location: pts[0] });
+        } else {
+          const nStops = Math.max(0, (leg.stops || []).length - 1);
+          const board = Math.min(40, dist);
+          const icon = leg.type === 'train' ? '🚆' : '🚌';
+          steps.push({ instruction: 'transit', text: 'Montez dans ' + leg.label + (leg.direction ? ' → ' + leg.direction : '') + (leg.dep ? ' (' + leg.dep + ')' : ''), icon, name: leg.from || '', distance: board, location: pts[0] });
+          steps.push({ instruction: 'transit', text: 'À bord du ' + leg.label + ' : descendez à ' + (leg.to || "l'arrêt") + (nStops ? ' (' + nStops + ' arrêt' + (nStops > 1 ? 's' : '') + ')' : ''), icon, name: leg.to || '', distance: Math.max(10, dist - board), location: pts[pts.length - 1] });
+        }
+      });
+      if (!ok || coords.length < 2) return null;
+      steps.push({ instruction: 'arrive', name: '', distance: 0, location: coords[coords.length - 1] });
+      return { coords, steps };
+    }
+    function selectRealTransit(i, lat, lng) {
+      const r = (window.__vvRealRoutes || [])[i];
+      window.__vvTransitForNav = r ? { route: r, lat, lng } : null;
+      goToAddress(lat, lng, 'bus', r ? (Number(r.duration) || 0) : 0);
     }
 
     function formatNavDist(m) {
@@ -5005,7 +5051,8 @@
           coords = osrm.coords;
           steps = osrm.steps || [];
         } else {
-          coords = [[userLat, userLng], [navDest.lat, navDest.lng]];
+          showToast('Recalcul impossible — tracé précédent conservé');
+          return false;
         }
         navCoords = coords;
         let cum = 0;
@@ -5044,10 +5091,21 @@
       if (!navActive || !navDest) return;
       const near = nearestPointOnRoute(lat, lng, navCoords);
       const remain = remainingDistance(lat, lng, navCoords, near.index);
-      const speed = navDest.mode === 'bike' ? 250 : navDest.mode === 'walk' ? 80 : 120;
+      // Vitesses moyennes en ville (arrêts compris) : marche ~5 km/h, vélo ~15, bus ~18, train ~48
+      const speed = navDest.mode === 'bike' ? 250 : navDest.mode === 'walk' ? 80 : navDest.mode === 'train' ? 800 : 300;
       let etaMin = Math.max(1, Math.round(remain / speed));
-      if (typeof applyTrafficToMinutes === 'function') {
+      if (!navDest.transit && typeof applyTrafficToMinutes === 'function') {
         etaMin = applyTrafficToMinutes(etaMin, navDest.mode);
+      }
+      // Trajet réel : l'heure d'arrivée vient des horaires (ResRobot)
+      if (navDest.transit && navDest.transit.arrival) {
+        const am = /^(\d{1,2}):(\d{2})$/.exec(navDest.transit.arrival);
+        if (am) {
+          const nowD = new Date();
+          let diff = (parseInt(am[1], 10) * 60 + parseInt(am[2], 10)) - (nowD.getHours() * 60 + nowD.getMinutes());
+          if (diff < -120) diff += 1440;
+          etaMin = Math.max(1, diff);
+        }
       }
 
       let instr = 'Suivez l\'itinéraire';
@@ -5253,10 +5311,18 @@
           // Ne pas recalculer si on avance vite (dans un bus) sauf écart énorme
           const spd = (typeof window.__navSpeed === 'number') ? window.__navSpeed : 0;
           const busMoving = (m === 'bus' || m === 'train') && spd > 4; // ~15 km/h
-          if (near.dist > offM && !busMoving) {
+          if (navDest && navDest.transit) {
+            // Trajet réel du bus : jamais de recalcul « voiture », juste une information
+            if (near.dist > 400 && Date.now() - (window.__vvOffToastAt || 0) > 30000) {
+              window.__vvOffToastAt = Date.now();
+              showToast('Vous semblez hors du trajet prévu');
+            }
+          } else if (near.dist > offM && !busMoving) {
             recalculateNavRoute('off-route');
-          } else if (busMoving && near.dist > 450) {
-            recalculateNavRoute('off-route');
+          } else if (busMoving && near.dist > 450 && Date.now() - (window.__vvOffToastAt || 0) > 30000) {
+            // Dans un véhicule : on garde le tracé (un recalcul « voiture » ferait sauter les consignes)
+            window.__vvOffToastAt = Date.now();
+            showToast('Le véhicule suit sa propre ligne — tracé conservé');
           }
         }
 
@@ -5479,7 +5545,16 @@
       navPolyline = null;
       navRerouting = false;
       // Calculer / rafraîchir l'itinéraire
-      const result = await drawCalculatedRoute(toLat, toLng, mode || 'walk', 15);
+      const tf = window.__vvTransitForNav;
+      const transit = ((mode === 'bus' || mode === 'train') && tf && Math.abs(tf.lat - toLat) < 1e-5 && Math.abs(tf.lng - toLng) < 1e-5)
+        ? buildTransitNav(tf.route) : null;
+      let result;
+      if (transit) {
+        result = { coords: transit.coords, steps: transit.steps };
+        if (routeLayer) routeLayer.clearLayers();
+      } else {
+        result = await drawCalculatedRoute(toLat, toLng, mode || 'walk', 15);
+      }
       navCoords = (result && result.coords) ? result.coords : [[userLat, userLng], [toLat, toLng]];
       navSteps = (result && result.steps) ? result.steps : [];
       // Enrichir steps avec index approx
@@ -5495,7 +5570,7 @@
       }
       if (!navTotalDist) navTotalDist = distanceM(userLat, userLng, toLat, toLng);
       navStepIndex = 0;
-      navDest = { lat: toLat, lng: toLng, name: name || 'Destination', mode: mode || 'walk' };
+      navDest = { lat: toLat, lng: toLng, name: name || 'Destination', mode: mode || 'walk', transit: transit ? { arrival: tf.route.arrival || '' } : null };
       try { autoAlertForDestination(name || 'Destination', toLat, toLng); } catch (_) {}
       navActive = true;
       navRerouting = false;
@@ -5565,6 +5640,8 @@
         showToast(isAppOnline()
           ? '🚶 Navigation à pied — suivez le curseur et la boussole'
           : '🚶 Guidage hors ligne (trajet mémorisé)');
+      } else if ((mode === 'bus' || mode === 'train') && transit) {
+        showToast('🚌 Trajet réel : suivez les consignes (montée, descente)');
       } else if (mode === 'bus' || mode === 'train') {
         showToast(isAppOnline()
           ? '🚌 Guidage — le curseur suit le tracé sur la route (réseau Skåne)'
@@ -6233,9 +6310,10 @@
       if (token !== addressTripToken || !rr || !rr.ok || !rr.routes || !rr.routes.length) return;
       const wrap = container.firstElementChild;
       if (!wrap) return;
-      const real = rr.routes.filter(r => (r.modes || []).some(m => m !== 'walk')).slice(0, 3);
+      window.__vvRealRoutes = rr.routes;
+      const real = rr.routes.map((r, ix) => ({ r, ix })).filter(o => (o.r.modes || []).some(m => m !== 'walk')).slice(0, 3);
       if (!real.length) return;
-      const html = real.map(r => {
+      const html = real.map(({ r, ix }) => {
         const pills = (r.pills || []).map(p => {
           const icon = p.type === 'train' ? 'fa-train' : (p.type === 'walk' ? 'fa-walking' : 'fa-bus');
           return `<span class="mode-pill ${p.type}"><i class="fas ${icon}"></i> ${escHtml(p.label)}</span>`;
@@ -6244,7 +6322,7 @@
         const when = (r.departure && r.arrival) ? `${escHtml(r.departure)} → ${escHtml(r.arrival)}` : '';
         const from = (ft && ft.dep) ? `${escHtml(ft.label)} · départ ${escHtml(ft.dep)} de ${escHtml(ft.from)}` : '';
         const dur = Number(r.duration) || 0;
-        return `<div class="route-card" onclick="goToAddress(${lat},${lng},'bus',${dur})">
+        return `<div class="route-card" onclick="selectRealTransit(${ix},${lat},${lng})">
           <div class="route-top"><div class="route-duration">${dur} min</div><div class="route-price">${escHtml(r.price || '')}</div></div>
           <div style="font-size:12px;font-weight:600;color:var(--primary);margin:-4px 0 8px;">${when}${r.transfers ? ' · ' + r.transfers + ' corresp.' : ''}</div>
           <div class="route-modes">${pills}</div>
