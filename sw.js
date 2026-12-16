@@ -2,7 +2,7 @@
 // - /api/* et /.netlify/* : toujours réseau (horaires toujours frais)
 // - pages : réseau d'abord, cache en secours (hors-ligne)
 // - images / manifest : cache d'abord
-const CACHE = 'vagvis-v9';
+const CACHE = 'vagvis-v10';
 const ASSETS = [
   './',
   './index.html',

@@ -3532,7 +3532,10 @@
       const profile = mode === 'bike' ? 'bike'
         : (mode === 'bus' || mode === 'train') ? 'driving'
         : 'foot';
-      const osrm = await fetchOsrmRoute(userLat, userLng, toLat, toLng, profile);
+      const tfSel = window.__vvTransitForNav;
+      const transitSel = ((mode === 'bus' || mode === 'train') && tfSel && Math.abs(tfSel.lat - toLat) < 1e-5 && Math.abs(tfSel.lng - toLng) < 1e-5)
+        ? buildTransitNav(tfSel.route) : null;
+      const osrm = transitSel ? null : await fetchOsrmRoute(userLat, userLng, toLat, toLng, profile);
 
       const colors = { bike: '#d97706', bus: '#2563eb', walk: '#16a34a', train: '#7c3aed' };
       let latlngs;
@@ -3542,7 +3545,11 @@
       const distKm = haversine(userLat, userLng, toLat, toLng);
       const est = estimateSkaneTimes(distKm);
 
-      if (osrm && osrm.coords.length > 1) {
+      if (transitSel) {
+        latlngs = transitSel.coords;
+        minutes = Number(tfSel.route.duration) || est.bus;
+        distLabel = formatDistance(polyLen(latlngs));
+      } else if (osrm && osrm.coords.length > 1) {
         latlngs = osrm.coords;
         const osrmMin = formatDurationMin(osrm.durationS);
         // OSRM foot/bike sous-estime souvent la ville (feux, détours)
@@ -3562,10 +3569,10 @@
         else minutes = fallbackMin || est.walk;
       }
       // Trafic temps réel / pointe Skåne
-      minutes = applyTrafficToMinutes(minutes, mode);
+      if (!transitSel) minutes = applyTrafficToMinutes(minutes, mode);
 
       const trafficColor = trafficRouteColor(mode);
-      const drawn = L.polyline(latlngs, {
+      const drawn = transitSel ? drawTransitLegs(tfSel.route) : L.polyline(latlngs, {
         color: trafficColor || colors[mode] || '#5eb6f0',
         weight: 6,
         opacity: 0.92,
@@ -3957,7 +3964,7 @@
       }
       if (accEl) {
         if (source === 'gps' && accuracyM != null) {
-          accEl.textContent = `Précision ±${Math.round(accuracyM)} m`;
+          accEl.textContent = `Précision ±${Math.round(accuracyM)} m` + ((typeof navActive !== 'undefined' && navActive && navDest && navDest.transit) ? ' · Tracé ' + navCoords.length + ' pts' : '');
         } else if (source === 'gps') {
           accEl.textContent = 'Position GPS';
         } else {
@@ -4763,17 +4770,17 @@
       const diff = headingDiff(navHeading, target);
       const abs = Math.abs(diff);
       if (abs < 20) {
-        return { instr: 'Continuez tout droit', icon: '↑', align: true, target, diff };
+        return { instr: nt('straight'), icon: '↑', align: true, target, diff };
       }
       if (abs > 150) {
-        return { instr: 'Faites demi-tour', icon: '↩', align: false, target, diff };
+        return { instr: nt('turnAround'), icon: '↩', align: false, target, diff };
       }
       if (diff > 0) {
-        if (abs > 60) return { instr: 'Tournez à droite', icon: '↱', align: false, target, diff };
-        return { instr: 'Légèrement à droite', icon: '↗', align: false, target, diff };
+        if (abs > 60) return { instr: nt('right'), icon: '↱', align: false, target, diff };
+        return { instr: nt('slightRight'), icon: '↗', align: false, target, diff };
       }
-      if (abs > 60) return { instr: 'Tournez à gauche', icon: '↰', align: false, target, diff };
-      return { instr: 'Légèrement à gauche', icon: '↖', align: false, target, diff };
+      if (abs > 60) return { instr: nt('left'), icon: '↰', align: false, target, diff };
+      return { instr: nt('slightLeft'), icon: '↖', align: false, target, diff };
     }
 
     function distanceM(lat1, lng1, lat2, lng2) {
@@ -4808,14 +4815,244 @@
     let lastSpokenAt = 0;
     let lastSpokenDistBucket = null;
 
-    function getFrenchVoice() {
+
+    // =====================================================================
+    // Langues : consignes, voix et interface en français / suédois / anglais
+    // =====================================================================
+    function curLang() {
+      try { return currentLang; } catch (_) { return localStorage.getItem('vagvis-lang') || 'fr'; }
+    }
+    const NAVT = {
+      fr: {
+        follow: "Suivez l'itinéraire", continueOn: n => 'Continuez sur ' + n, arrived: 'Vous êtes arrivé', arrivedBang: 'Vous êtes arrivé !',
+        arrivedVoice: 'Vous êtes arrivé à destination', started: "Navigation démarrée. Suivez l'itinéraire.",
+        on: n => ' sur ' + n, slightLeft: 'Légèrement à gauche', slightRight: 'Légèrement à droite', sharpLeft: 'Virage serré à gauche',
+        sharpRight: 'Virage serré à droite', left: 'Tournez à gauche', right: 'Tournez à droite', uturn: 'Demi-tour', turn: 'Tournez',
+        cont: 'Continuez', merge: 'Rejoignez', onRamp: "Prenez l'accès", offRamp: 'Prenez la sortie', roundabout: 'Rond-point',
+        fork: 'Au croisement, choisissez la voie', endRoad: 'En fin de route', straight: 'Continuez tout droit', turnAround: 'Faites demi-tour',
+        then: n => ' — puis ' + n, walkTo: n => "Marchez jusqu'à " + n, theStop: "l'arrêt",
+        board: (l, d, t) => 'Montez dans ' + l + (d ? ' → ' + d : '') + (t ? ' (' + t + ')' : ''),
+        onboard: (l, to, n) => 'À bord du ' + l + ' : descendez à ' + to + (n ? ' (' + n + ' arrêt' + (n > 1 ? 's' : '') + ')' : ''),
+        inDist: d => 'Dans ' + d, remaining: ' restants', voiceOn: '🔊 Vocal', voiceOff: '🔇 Muet',
+        toastVoiceOn: 'Guidage vocal activé', toastVoiceOff: 'Guidage vocal désactivé',
+        bike: '🚲 Vélo', walk: '🚶 Marche', train: '🚆 Train', bus: '🚌 Bus', trip: '🚌 Trajet', tag: 'fr-FR'
+      },
+      sv: {
+        follow: 'Följ rutten', continueOn: n => 'Fortsätt på ' + n, arrived: 'Du har framkommit', arrivedBang: 'Du har framkommit!',
+        arrivedVoice: 'Du har framkommit till din destination', started: 'Navigeringen har startat. Följ rutten.',
+        on: n => ' på ' + n, slightLeft: 'Sväng svagt vänster', slightRight: 'Sväng svagt höger', sharpLeft: 'Sväng skarpt vänster',
+        sharpRight: 'Sväng skarpt höger', left: 'Sväng vänster', right: 'Sväng höger', uturn: 'Gör en U-sväng', turn: 'Sväng',
+        cont: 'Fortsätt', merge: 'Byt till', onRamp: 'Ta påfarten', offRamp: 'Ta avfarten', roundabout: 'Rondell',
+        fork: 'Vid vägskälet, välj fil', endRoad: 'Vid vägens slut', straight: 'Fortsätt rakt fram', turnAround: 'Vänd om',
+        then: n => ' — sedan ' + n, walkTo: n => 'Gå till ' + n, theStop: 'hållplatsen',
+        board: (l, d, t) => 'Stig på ' + l + (d ? ' → ' + d : '') + (t ? ' (' + t + ')' : ''),
+        onboard: (l, to, n) => 'Ombord på ' + l + ': kliv av vid ' + to + (n ? ' (' + n + (n > 1 ? ' hållplatser' : ' hållplats') + ')' : ''),
+        inDist: d => 'Om ' + d, remaining: ' kvar', voiceOn: '🔊 Röst', voiceOff: '🔇 Av',
+        toastVoiceOn: 'Röstnavigering på', toastVoiceOff: 'Röstnavigering av',
+        bike: '🚲 Cykel', walk: '🚶 Gång', train: '🚆 Tåg', bus: '🚌 Buss', trip: '🚌 Resa', tag: 'sv-SE'
+      },
+      en: {
+        follow: 'Follow the route', continueOn: n => 'Continue on ' + n, arrived: 'You have arrived', arrivedBang: 'You have arrived!',
+        arrivedVoice: 'You have arrived at your destination', started: 'Navigation started. Follow the route.',
+        on: n => ' onto ' + n, slightLeft: 'Bear left', slightRight: 'Bear right', sharpLeft: 'Sharp left',
+        sharpRight: 'Sharp right', left: 'Turn left', right: 'Turn right', uturn: 'Make a U-turn', turn: 'Turn',
+        cont: 'Continue', merge: 'Merge', onRamp: 'Take the ramp', offRamp: 'Take the exit', roundabout: 'Roundabout',
+        fork: 'At the fork, choose the lane', endRoad: 'At the end of the road', straight: 'Continue straight', turnAround: 'Turn around',
+        then: n => ' — then ' + n, walkTo: n => 'Walk to ' + n, theStop: 'the stop',
+        board: (l, d, t) => 'Board ' + l + (d ? ' → ' + d : '') + (t ? ' (' + t + ')' : ''),
+        onboard: (l, to, n) => 'On board ' + l + ': get off at ' + to + (n ? ' (' + n + (n > 1 ? ' stops' : ' stop') + ')' : ''),
+        inDist: d => 'In ' + d, remaining: ' left', voiceOn: '🔊 Voice', voiceOff: '🔇 Muted',
+        toastVoiceOn: 'Voice guidance on', toastVoiceOff: 'Voice guidance off',
+        bike: '🚲 Bike', walk: '🚶 Walk', train: '🚆 Train', bus: '🚌 Bus', trip: '🚌 Trip', tag: 'en-GB'
+      }
+    };
+    function navLabel(x) {
+      const l = curLang();
+      return l === 'sv' ? String(x).replace(/^Bus\b/i, 'Buss').replace(/^Train\b/i, 'Tåg') : x;
+    }
+    function nt(key, a, b, c) {
+      if ((key === 'board' || key === 'onboard') && a) a = navLabel(a);
+      const d = NAVT[curLang()] || NAVT.fr;
+      const v = (d[key] !== undefined) ? d[key] : NAVT.fr[key];
+      return (typeof v === 'function') ? v(a, b, c) : v;
+    }
+    const ARRIVED_RE = /^(Vous êtes arrivé|Du har framkommit|You have arrived)/i;
+    const CONTINUE_RE = /^(Continuez|Fortsätt|Continue)/i;
+
+    // ----- Interface : traduction des textes affichés (suédois / anglais) -----
+    const UI_TR = {"Proximité": ["Nära", "Nearby"], "Alertes": ["Varningar", "Alerts"], "Guide & tarifs": ["Guide & priser", "Guide & fares"], "Réglages": ["Inställningar", "Settings"], "Itinéraires": ["Resor", "Routes"], "Départs imminents": ["Avgångar", "Departures"], "Suggestions": ["Förslag", "Suggestions"], "Signaler": ["Rapportera", "Report"], "Lieux": ["Platser", "Places"], "Arrêter": ["Avsluta", "Stop"], "Recentrer": ["Centrera", "Recenter"], "Vocal": ["Röst", "Voice"], "Muet": ["Av", "Muted"], "Voir": ["Visa", "View"], "Près de moi": ["Nära mig", "Near me"], "Prochaine manœuvre": ["Nästa manöver", "Next maneuver"], "Ciel clair": ["Klart", "Clear sky"], "Peu nuageux": ["Mest klart", "Mostly clear"], "Partiellement nuageux": ["Delvis molnigt", "Partly cloudy"], "Couvert": ["Mulet", "Overcast"], "Brouillard": ["Dimma", "Fog"], "Brouillard givrant": ["Underkyld dimma", "Freezing fog"], "Bruine légère": ["Lätt duggregn", "Light drizzle"], "Bruine": ["Duggregn", "Drizzle"], "Bruine forte": ["Kraftigt duggregn", "Heavy drizzle"], "Pluie légère": ["Lätt regn", "Light rain"], "Pluie": ["Regn", "Rain"], "Forte pluie": ["Kraftigt regn", "Heavy rain"], "Neige légère": ["Lätt snöfall", "Light snow"], "Neige": ["Snö", "Snow"], "Forte neige": ["Kraftigt snöfall", "Heavy snow"], "Grains de neige": ["Snökorn", "Snow grains"], "Averses légères": ["Lätta skurar", "Light showers"], "Averses": ["Skurar", "Showers"], "Fortes averses": ["Kraftiga skurar", "Heavy showers"], "Averses de neige": ["Snöbyar", "Snow showers"], "Fortes averses de neige": ["Kraftiga snöbyar", "Heavy snow showers"], "Orage": ["Åska", "Thunderstorm"], "Orage + grêle": ["Åska och hagel", "Thunderstorm with hail"], "Orage violent": ["Kraftig åska", "Violent thunderstorm"], "(recommandé)": ["(rekommenderas)", "(recommended)"], "1 zone locale, court trajet": ["1 lokal zon, kort resa", "1 local zone, short trip"], "1. Achetez / activez le billet": ["1. Köp / aktivera biljetten", "1. Buy / activate your ticket"], "2. Validez ou scannez si demandé": ["2. Validera eller skanna om det krävs", "2. Validate or scan if required"], "3. Les contrôles sont fréquents (amende élevée)": ["3. Kontroller är vanliga (hög kontrollavgift)", "3. Ticket checks are frequent (high fine)"], "4. Enfants et étudiants : tarifs réduits selon conditions": ["4. Barn och studenter: reducerat pris enligt villkor", "4. Children and students: reduced fares under conditions"], "Accès piéton modifié ; peu d'impact sur les trains.": ["Ändrad gångväg; liten påverkan på tågen.", "Pedestrian access changed; little impact on trains."], "Activez pour ajuster les temps (pointe Skåne) et le calque Mapbox si clé pk…": ["Aktivera för att justera tiderna (rusningstid i Skåne) och Mapbox-lagret om du har nyckel pk…", "Enable to adjust times (Skåne rush hour) and the Mapbox layer if you have a pk… key"], "Activé": ["På", "On"], "Désactivé": ["Av", "Off"], "Actualiser les alertes": ["Uppdatera varningar", "Refresh alerts"], "Affluence gare Malmö C": ["Trängsel på Malmö C", "Crowding at Malmö C station"], "Alertes automatiques Skåne (événements, arrêts fermés, travaux, déviations).": ["Automatiska varningar för Skåne (evenemang, stängda hållplatser, vägarbeten, omledningar).", "Automatic Skåne alerts (events, closed stops, roadworks, diversions)."], "Animation / pic de fréquentation en gare centrale. Files possibles aux ascenseurs et escalators.": ["Evenemang / toppar i resandeflödet på centralstationen. Köer kan förekomma vid hissar och rulltrappor.", "Event / peak footfall at the central station. Queues possible at lifts and escalators."], "Apparence": ["Utseende", "Appearance"], "Application": ["App", "App"], "Application de démonstration pour Skåne.": ["Demoapp för Skåne.", "Demo app for Skåne."], "Arrêt bus fermé — Trelleborg C (côté port)": ["Busshållplats stängd — Trelleborg C (hamnsidan)", "Bus stop closed — Trelleborg C (harbour side)"], "Arrêt temporairement fermé — Rosengård": ["Hållplats tillfälligt stängd — Rosengård", "Stop temporarily closed — Rosengård"], "Arrêt temporairement hors service — Södervärn (quai B)": ["Hållplats tillfälligt ur drift — Södervärn (plattform B)", "Stop temporarily out of service — Södervärn (platform B)"], "Arrêts bus fermés — Västra hamnen": ["Busshållplatser stängda — Västra hamnen", "Bus stops closed — Västra hamnen"], "Astuce transports Skåne": ["Tips om kollektivtrafik i Skåne", "Skåne transport tip"], "Autorisez la boussole pour le guidage à pied": ["Tillåt kompassen för gångnavigering", "Allow the compass for walking guidance"], "Billet 24 h": ["24-timmarsbiljett", "24-hour ticket"], "Bus + Marche": ["Buss + gång", "Bus + walk"], "Bus": ["Buss", "Bus"], "Marche": ["Gång", "Walk"], "Vélo": ["Cykel", "Bike"], "Train": ["Tåg", "Train"], "Train + Marche": ["Tåg + gång", "Train + walk"], "Trajet": ["Resa", "Trip"], "CARTE · SKÅNE · SOLO": ["KARTA · SKÅNE · SOLO", "MAP · SKÅNE · SOLO"], "CHOISIR UN DÉFI": ["VÄLJ EN UTMANING", "CHOOSE A CHALLENGE"], "CO₂ économisé aujourd'hui": ["CO₂ sparat idag", "CO₂ saved today"], "vs voiture en Skåne": ["jämfört med bil i Skåne", "vs car in Skåne"], "Cap sur la ville": ["Hitta staden", "Find the city"], "Cap sur": ["Sikta mot", "Head for"], "Ce week-end": ["Den här helgen", "This weekend"], "Centre de Lund — Accès facile en transports depuis la gare.": ["Lunds centrum — Lätt att ta sig dit med kollektivtrafik från stationen.", "Central Lund — Easy access by public transport from the station."], "Changer de défi": ["Byt utmaning", "Change challenge"], "Chaque détour": ["Varje omväg", "Every detour"], "raconte un lieu.": ["berättar om en plats.", "tells a story about a place."], "Chasse aux lieux": ["Platsjakt", "Place hunt"], "Choisissez un défi pour commencer.": ["Välj en utmaning för att börja.", "Choose a challenge to start."], "Choisissez une destination": ["Välj en destination", "Choose a destination"], "ou un mode de transport": ["eller ett färdsätt", "or a mode of transport"], "Circulation piétonne dense autour de Stortorget et de la gare. Retards bus possibles.": ["Tät gångtrafik kring Stortorget och stationen. Bussförseningar kan förekomma.", "Heavy pedestrian traffic around Stortorget and the station. Bus delays possible."], "Clés": ["Nycklar", "Keys"], "Comparez les options VagVis.": ["Jämför VagVis-alternativen.", "Compare the VagVis options."], "Comparez les options multimodales proposées dans le jeu. Choisissez le temps le plus court.": ["Jämför de multimodala alternativen i spelet. Välj den kortaste tiden.", "Compare the multimodal options offered in the game. Choose the shortest time."], "Continuer l'exploration": ["Fortsätt utforska", "Keep exploring"], "Destination : Copenhague. Les options comparées étaient simulées.": ["Destination: Köpenhamn. De jämförda alternativen var simulerade.", "Destination: Copenhagen. The compared options were simulated."], "Données VagVis": ["VagVis-data", "VagVis data"], "Données transport simulées • Carte © OpenStreetMap": ["Simulerade trafikdata • Karta © OpenStreetMap", "Simulated transport data • Map © OpenStreetMap"], "Démarrer la navigation": ["Starta navigering", "Start navigation"], "Déplacez la carte et touchez près de la destination.": ["Flytta kartan och tryck nära destinationen.", "Move the map and tap near the destination."], "Déviation bus centre Helsingborg": ["Bussomledning i centrala Helsingborg", "Bus diversion in central Helsingborg"], "Déviation bus ligne 5": ["Bussomledning linje 5", "Bus line 5 diversion"], "En Suède, on valide son billet ou on scanne son pass AVANT de monter dans le bus ou le train. Les contrôleurs sont fréquents.": ["I Sverige validerar man sin biljett eller skannar sitt kort INNAN man går ombord på bussen eller tåget. Biljettkontrollanter är vanliga.", "In Sweden you validate your ticket or scan your pass BEFORE boarding the bus or train. Inspectors are frequent."], "Explorer Skåne": ["Utforska Skåne", "Explore Skåne"], "Fermer les défis · Retour à la navigation": ["Stäng utmaningarna · Tillbaka till navigeringen", "Close challenges · Back to navigation"], "Filtre carte (CSS)": ["Kartfilter (CSS)", "Map filter (CSS)"], "Forte affluence bus et piétons autour du stade. Retards possibles sur les lignes locales.": ["Stor trängsel av bussar och fotgängare kring stadion. Förseningar kan förekomma på lokala linjer.", "Heavy bus and pedestrian crowding around the stadium. Delays possible on local lines."], "Forte fréquentation autour de Triangeln Center et de la station. Quais et accès piétons saturés possibles.": ["Mycket folk kring Triangeln Center och stationen. Plattformar och gångvägar kan vara överfulla.", "Busy around Triangeln Center and the station. Platforms and pedestrian access may be saturated."], "GTFS Skånetrafiken (planifié)": ["GTFS Skånetrafiken (planerad)", "GTFS Skånetrafiken (scheduled)"], "Gratuit": ["Gratis", "Free"], "Hyllie – Emporia & Copenhague — Accès facile en transports depuis la gare.": ["Hyllie – Emporia & Köpenhamn — Lätt att ta sig dit med kollektivtrafik från stationen.", "Hyllie – Emporia & Copenhagen — Easy access by public transport from the station."], "Illimité 24 h dans la zone": ["Obegränsat i 24 timmar i zonen", "Unlimited for 24 h in the zone"], "Installer": ["Installera", "Install"], "Itinéraire Bus + marche": ["Resväg buss + gång", "Route bus + walk"], "Itinéraires :": ["Resvägar:", "Routes:"], "Itinéraires via OSRM • Adresses via Photon + Nominatim": ["Rutter via OSRM • Adresser via Photon + Nominatim", "Routes via OSRM • Addresses via Photon + Nominatim"], "Jusqu'à nouvel ordre": ["Tills vidare", "Until further notice"], "Komvux Trelleborg — Itinéraire simple jusqu'à l'école.": ["Komvux Trelleborg — Enkel väg till skolan.", "Komvux Trelleborg — Simple route to the school."], "L'arrêt côté port est fermé. Utilisez Trelleborg C (huvudentré) ou l'arrêt de remplacement signalé.": ["Hållplatsen på hamnsidan är stängd. Använd Trelleborg C (huvudentré) eller den skyltade ersättningshållplatsen.", "The harbour-side stop is closed. Use Trelleborg C (main entrance) or the signed replacement stop."], "L'arrêt principal Rosengård est fermé. Les bus s'arrêtent à l'arrêt de remplacement « Rosengård centrum (provisorisk) ».": ["Huvudhållplatsen Rosengård är stängd. Bussarna stannar vid ersättningshållplatsen ”Rosengård centrum (provisorisk)”.", "The main Rosengård stop is closed. Buses stop at the replacement stop “Rosengård centrum (provisorisk)”."], "La ligne 5 ne dessert pas certains arrêts près de Triangeln. Déviation via Södervärn.": ["Linje 5 trafikerar inte vissa hållplatser nära Triangeln. Omledning via Södervärn.", "Line 5 does not serve some stops near Triangeln. Diversion via Södervärn."], "Le meilleur trajet": ["Bästa resan", "The best route"], "Le quai B est fermé. Toutes les lignes utilisent le quai A ou l'arrêt de substitution.": ["Plattform B är stängd. Alla linjer använder plattform A eller ersättningshållplatsen.", "Platform B is closed. All lines use platform A or the substitute stop."], "Les villes et lieux viennent des données intégrées à VagVis. Votre score est conservé sur cet appareil seulement.": ["Städer och platser kommer från data inbyggda i VagVis. Din poäng sparas bara på den här enheten.", "Cities and places come from data built into VagVis. Your score is kept on this device only."], "Lieux les plus proches de vous": ["Platser närmast dig", "Places closest to you"], "MODE EXPLORATION": ["UTFORSKARLÄGE", "EXPLORATION MODE"], "Match / événement stade — affluence": ["Match / evenemang på stadion — trängsel", "Match / stadium event — crowding"], "Mapbox (trafic + 3D)": ["Mapbox (trafik + 3D)", "Mapbox (traffic + 3D)"], "Navigation arrêtée": ["Navigeringen avslutad", "Navigation stopped"], "Non configuré": ["Ej konfigurerad", "Not configured"], "Nouvel itinéraire proposé": ["Ny rutt föreslagen", "New route suggested"], "Pas de backend distant — estimations locales": ["Ingen fjärr-backend — lokala uppskattningar", "No remote backend — local estimates"], "Pas de clé": ["Ingen nyckel", "No key"], "Pas de clé — Street View indisponible": ["Ingen nyckel — Street View otillgängligt", "No key — Street View unavailable"], "Pas de paiement à bord": ["Ingen betalning ombord", "No payment on board"], "Pass 30 jours": ["30-dagarskort", "30-day pass"], "Placez-vous sur la bonne ville.": ["Hitta rätt stad.", "Find the right city."], "Plan": ["Karta", "Map"], "Plusieurs arrêts le long de Dockgatan sont fermés pour travaux. Desserte déplacée vers Lilla Varvsgatan.": ["Flera hållplatser längs Dockgatan är stängda på grund av arbeten. Trafiken flyttas till Lilla Varvsgatan.", "Several stops along Dockgatan are closed for works. Service moved to Lilla Varvsgatan."], "Plusieurs lignes ne passent pas par Knutpunkten comme d'habitude. Arrêts de remplacement indiqués.": ["Flera linjer går inte via Knutpunkten som vanligt. Ersättningshållplatser skyltas.", "Several lines do not go via Knutpunkten as usual. Replacement stops are signposted."], "Prix typique :": ["Typiskt pris:", "Typical price:"], "Quel trajet est le plus rapide vers": ["Vilken resa är snabbast till", "Which route is fastest to"], "Rendu Facebook / Apple / iOS (filtres CSS)": ["Facebook-/Apple-/iOS-utseende (CSS-filter)", "Facebook / Apple / iOS look (CSS filters)"], "Repérez cette ville sur la carte, zoomez si besoin, puis touchez son emplacement. Données géographiques VagVis.": ["Hitta staden på kartan, zooma vid behov och tryck på dess plats. VagVis geografiska data.", "Find this city on the map, zoom if needed, then tap its location. VagVis geographic data."], "Repérez les villes, découvrez les lieux et choisissez vos trajets sur la carte VagVis.": ["Hitta städer, upptäck platser och välj dina resor på VagVis-kartan.", "Spot cities, discover places and choose your routes on the VagVis map."], "Retrouvez": ["Hitta", "Find"], "Retrouvez un point d'intérêt.": ["Hitta en sevärdhet.", "Find a point of interest."], "Selon zones (Malmö / Skåne)": ["Beroende på zon (Malmö / Skåne)", "Depends on zones (Malmö / Skåne)"], "Semaine en cours": ["Denna vecka", "This week"], "Signal GPS faible — sortez à l'extérieur": ["Svag GPS-signal — gå ut", "Weak GPS signal — go outside"], "Simple (Jojo / app)": ["Enkelbiljett (Jojo / app)", "Single (Jojo / app)"], "Simulation": ["Simulering", "Simulation"], "Simulation locale : ces durées et tarifs sont indicatifs, pas des horaires temps réel.": ["Lokal simulering: tiderna och priserna är vägledande, inte realtidsturer.", "Local simulation: these times and fares are indicative, not real-time schedules."], "Sombre (3)": ["Mörkt (3)", "Dark (3)"], "Sélectionnez une option pour vérifier votre choix.": ["Välj ett alternativ för att kontrollera ditt val.", "Select an option to check your answer."], "Tarifs indicatifs — vérifiez toujours dans l'app Skånetrafiken": ["Vägledande priser — kontrollera alltid i Skånetrafikens app", "Indicative fares — always check in the Skånetrafiken app"], "Titre valide pour le trajet transfrontalier obligatoire.": ["Biljetten gäller för den obligatoriska gränsöverskridande resan.", "Ticket valid for the mandatory cross-border journey."], "Tous les modes": ["Alla färdsätt", "All modes"], "tous modes": ["alla färdsätt", "all modes"], "Tout": ["Alla", "All"], "Train vers Copenhague": ["Tåg till Köpenhamn", "Train to Copenhagen"], "Trajet à pied": ["Gångväg", "Walking route"], "Transports": ["Kollektivtrafik", "Transport"], "Travaux d'accès piéton — Triangeln": ["Arbeten på gångvägar — Triangeln", "Pedestrian access works — Triangeln"], "Travaux quai Hyllie": ["Arbeten på plattform — Hyllie", "Platform works — Hyllie"], "Travaux voirie près de Ystad station": ["Vägarbeten nära Ystad station", "Roadworks near Ystad station"], "URL du backend (ex. Vercel)": ["Backend-URL (t.ex. Vercel)", "Backend URL (e.g. Vercel)"], "Un quai partiellement fermé. Correspondances allongées possibles.": ["En plattform är delvis stängd. Längre byten kan förekomma.", "A platform is partially closed. Longer transfers possible."], "Utilisez le filtre « Vélos / Trottinettes » sur la carte.": ["Använd filtret ”Cyklar / Elsparkcyklar” på kartan.", "Use the “Bikes / Scooters” filter on the map."], "Voir l'itinéraire": ["Visa rutten", "View route"], "Voir les itinéraires VagVis": ["Visa VagVis-rutter", "View VagVis routes"], "Votre carte, votre prochaine étape.": ["Din karta, ditt nästa steg.", "Your map, your next step."], "Vélo / Trottinette": ["Cykel / Elsparkcykel", "Bike / Scooter"], "Y aller en 1 clic": ["Dit med ett klick", "Go in 1 click"], "avant": ["innan", "before"], "Aujourd'hui · soirée": ["Idag · kväll", "Today · evening"], "Courte durée": ["Kort varaktighet", "Short duration"], "Fin des travaux voirie": ["Vägarbetena avslutas", "End of roadworks"], "Fin des travaux": ["Arbetena avslutas", "End of works"], "Heures de pointe": ["Rusningstid", "Rush hour"], "Jour de match · après-match": ["Matchdag · efter matchen", "Match day · after the match"], "Maintenance": ["Underhåll", "Maintenance"], "Plusieurs semaines": ["Flera veckor", "Several weeks"], "Travaux centre-ville": ["Arbeten i centrum", "City-centre works"], "Arrêt fermé": ["Hållplats stängd", "Stop closed"], "Événement": ["Evenemang", "Event"], "Déviation": ["Omledning", "Diversion"], "Travaux": ["Arbeten", "Works"], "Prioritaire": ["Prioriterad", "Priority"], "Rond-point": ["Rondell", "Roundabout"], "Démarrer": ["Starta", "Start"], "Annuler": ["Avbryt", "Cancel"], "Fermer": ["Stäng", "Close"], "Enregistrer": ["Spara", "Save"], "Rechercher": ["Sök", "Search"], "Oui": ["Ja", "Yes"], "Non": ["Nej", "No"], "Aujourd'hui": ["Idag", "Today"], "Itinéraire": ["Resväg", "Route"], "Calcul de l'itinéraire…": ["Beräknar rutten…", "Calculating route…"], "Chargement Skånetrafiken…": ["Laddar Skånetrafiken…", "Loading Skånetrafiken…"], "Aucun départ": ["Inga avgångar", "No departures"], "Aucune alerte": ["Inga varningar", "No alerts"], "Marche à pied": ["Gång", "Walking"], "Guidage vocal": ["Röstnavigering", "Voice guidance"], "appuyer pour lancer": ["tryck för att starta", "tap to start"], "Fermer le mode jeu": ["Stäng spelläget", "Close game mode"], "Votre progression": ["Din framgång", "Your progress"], "Arrivée": ["Till", "To"], "Départ (Ma position)": ["Från (Min position)", "From (My location)"], "Un autre arrêt ou une gare (ex. Eslöv, Höör, Södervärn…)": ["En annan hållplats eller station (t.ex. Eslöv, Höör, Södervärn…)", "Another stop or station (e.g. Eslöv, Höör, Södervärn…)"], "Afficher le trafic en temps réel": ["Visa trafik i realtid", "Show real-time traffic"], "Copier les coordonnées": ["Kopiera koordinater", "Copy coordinates"], "Couper le guidage vocal": ["Stäng av röstnavigering", "Turn off voice guidance"], "Itinéraire A → B": ["Rutt A → B", "Route A → B"], "Météo — appuyer pour la prévision horaire": ["Väder — tryck för timprognos", "Weather — tap for hourly forecast"], "Nuit (auto) — cliquer pour cycle manuel": ["Natt (auto) — klicka för manuell växling", "Night (auto) — click to cycle manually"], "Vue 3D (bâtiments)": ["3D-vy (byggnader)", "3D view (buildings)"], "Centre d'entraînement et stade de BK Olympic (football), Lindängen, Malmö. Adresse : Tenorgatan / Lindängen. — Prévoyez plus de temps les soirs de match.": ["BK Olympics träningsanläggning och stadion (fotboll), Lindängen, Malmö. Adress: Tenorgatan / Lindängen. — Räkna med mer tid på matchkvällar.", "BK Olympic training centre and stadium (football), Lindängen, Malmö. Address: Tenorgatan / Lindängen. — Allow more time on match evenings."], "Cheminement modifié entre la sortie nord et Södra Förstadsgatan.": ["Ändrad gångväg mellan norra utgången och Södra Förstadsgatan.", "Route changed between the north exit and Södra Förstadsgatan."], "DÉCOUVERTE": ["UPPTÄCKT", "DISCOVERY"], "DÉFI RÉUSSI": ["UTMANING KLARAD", "CHALLENGE COMPLETE"], "ITINÉRAIRE": ["RESVÄG", "ROUTE"], "ORIENTATION": ["ORIENTERING", "ORIENTATION"], "Enregistrer le backend": ["Spara backend", "Save backend"], "Horaires réels": ["Verkliga tidtabeller", "Real timetables"], "Sombre la nuit et par faible lumière · double-clic sur ☀/🌙 pour réactiver l'auto": ["Mörkt på natten och i svagt ljus · dubbelklicka på ☀/🌙 för att återaktivera auto", "Dark at night and in low light · double-click ☀/🌙 to re-enable auto"], "Suivez l'itinéraire": ["Följ rutten", "Follow the route"], "Södervärn – Vélos": ["Södervärn – Cyklar", "Södervärn – Bikes"], "VāgVis Défis": ["VāgVis Utmaningar", "VāgVis Challenges"], "dans la plupart des bus/trains": ["i de flesta bussar/tåg", "on most buses/trains"], "depuis Malmö C ou Hyllie → København H (~35–40 min).": ["från Malmö C eller Hyllie → København H (~35–40 min).", "from Malmö C or Hyllie → København H (~35–40 min)."], "défis réussis": ["klarade utmaningar", "challenges completed"], "en série": ["i rad", "streak"], "gère bus, trains régionaux (Pågatåg) et une grande partie des liaisons. Les trains Öresundståg relient aussi Copenhague.": ["hanterar bussar, regionaltåg (Pågatåg) och en stor del av förbindelserna. Öresundstågen förbinder också Köpenhamn.", "handles buses, regional trains (Pågatåg) and much of the network. Öresundståg trains also connect to Copenhagen."], "pour certains trains longue distance": ["för vissa fjärrtåg", "for some long-distance trains"], "sur le backend (jamais dans Netlify).": ["i backend (aldrig i Netlify).", "on the backend (never in Netlify)."], "Départs :": ["Avgångar:", "Departures:"], "À proximité": ["I närheten", "Nearby"], "À vous de placer le point sur la carte.": ["Du ska placera punkten på kartan.", "Place the point on the map yourself."], "Événement / affluence — Triangeln": ["Evenemang / trängsel — Triangeln", "Event / crowding — Triangeln"], "Événement centre-ville Lund": ["Evenemang i centrala Lund", "Event in central Lund"], "trottinettes (app dédiée)": ["elsparkcyklar (egen app)", "scooters (dedicated app)"], "vélos en libre-service": ["lånecyklar", "public bikes"], "soirée": ["kväll", "evening"], "après-match": ["efter matchen", "after the match"], "Règles importantes": ["Viktiga regler", "Important rules"], "Connecté — alertes live actives": ["Ansluten — liveaviseringar aktiva", "Connected — live alerts active"], "Installer sur l'écran d'accueil": ["Installera på hemskärmen", "Add to home screen"], "Thème auto (jour / nuit)": ["Automatiskt tema (dag / natt)", "Auto theme (day / night)"], "Thème": ["Tema", "Theme"], "Hôtel": ["Hotell", "Hotel"], "Hôtels": ["Hotell", "Hotels"], "Arrivez en avance ou passez par Hyllie / Malmö C.": ["Kom i god tid eller åk via Hyllie / Malmö C.", "Arrive early or go via Hyllie / Malmö C."], "Comptez +5–8 min de marche. Vérifiez le plan de remplacement sur place.": ["Räkna med +5–8 min gång. Kontrollera ersättningsplanen på plats.", "Allow +5–8 min of walking. Check the replacement plan on site."], "Contrôlez votre ligne avant le départ.": ["Kontrollera din linje före avresa.", "Check your line before departure."], "Lisez les écrans d'information sur place.": ["Läs informationsskärmarna på plats.", "Read the information screens on site."], "Partez tôt ; privilégiez la marche depuis Triangeln / Södervärn.": ["Åk tidigt; gå helst från Triangeln / Södervärn.", "Leave early; prefer walking from Triangeln / Södervärn."], "Privilégiez le train Lund C ↔ Malmö C.": ["Välj helst tåget Lund C ↔ Malmö C.", "Prefer the train Lund C ↔ Malmö C."], "Prévoyez une marge pour les correspondances.": ["Räkna med marginal för byten.", "Allow a margin for transfers."], "Suivez la signalisation temporaire à la gare.": ["Följ den tillfälliga skyltningen på stationen.", "Follow the temporary signage at the station."], "Suivez le personnel en gare.": ["Följ personalen på stationen.", "Follow the station staff."], "Suivez les flèches jaunes « Omledning ».": ["Följ de gula pilarna ”Omledning”.", "Follow the yellow “Omledning” arrows."], "Suivez les panneaux sur place.": ["Följ skyltarna på plats.", "Follow the signs on site."], "Utilisez l'arrêt « Dockan » ou marchez vers Malmö C (~15 min).": ["Använd hållplatsen ”Dockan” eller gå mot Malmö C (~15 min).", "Use the “Dockan” stop or walk toward Malmö C (~15 min)."], "Vérifiez l'arrêt dans Skånetrafiken avant de partir.": ["Kontrollera hållplatsen i Skånetrafiken innan du åker.", "Check the stop in Skånetrafiken before leaving."], "Mettre à jour ma position GPS": ["Uppdatera min GPS-position", "Update my GPS position"], "Où acheter ?": ["Var köper man?", "Where to buy?"], "Clés API (stockées sur cet appareil)": ["API-nycklar (lagras på den här enheten)", "API keys (stored on this device)"], "Selon entraînements / matchs": ["Beroende på träningar / matcher", "Depending on training / matches"], "Métro": ["Tunnelbana", "Metro"], "Trajet réel : suivez les consignes (montée, descente)": ["Riktig resa: följ anvisningarna (påstigning, avstigning)", "Real trip: follow the instructions (boarding, getting off)"], "Trafic en temps réel": ["Trafik i realtid", "Real-time traffic"], "Micro-mobilité": ["Mikromobilitet", "Micro-mobility"], "Vélos": ["Cyklar", "Bikes"], "Tracé du bus indisponible — consignes seulement": ["Busstråk saknas — endast anvisningar", "Bus track unavailable — instructions only"], "Vous semblez hors du trajet prévu": ["Du verkar vara utanför den planerade rutten", "You seem to be off the planned route"], "Le véhicule suit sa propre ligne — tracé conservé": ["Fordonet följer sin egen linje — rutten behålls", "The vehicle follows its own line — route kept"], "Recalcul impossible — tracé précédent conservé": ["Omberäkning misslyckades — föregående rutt behålls", "Recalculation failed — previous route kept"], "Écris au moins 2 lettres": ["Skriv minst 2 bokstäver", "Type at least 2 letters"], "Arrêt introuvable en Skåne — essaie un autre nom": ["Hållplatsen hittades inte i Skåne — prova ett annat namn", "Stop not found in Skåne — try another name"], "Départs indisponibles pour cet arrêt pour le moment": ["Avgångar inte tillgängliga för den här hållplatsen just nu", "Departures unavailable for this stop right now"]};
+    const UI_RE = [
+      [/^Tracé (\d+) pts$/g, ['Spår $1 p', 'Track $1 pts']],
+      [/ · Tracé (\d+) pts/g, [' · spår $1 p', ' · track $1 pts']],
+      [/^départ (\S+) de (.+)$/g, ['avgång $1 från $2', 'departs $1 from $2']],
+      [/^Recherche de (.+)…$/g, ['Söker efter $1…', 'Searching for $1…']],
+      [/^Lieu introuvable : (.+)$/g, ['Platsen hittades inte: $1', 'Place not found: $1']],
+      [/(\d+(?:[.,]\d+)?)\s*km restants?/g, ['$1 km kvar', '$1 km left']],
+      [/\brestants?\b/g, ['kvar', 'left']],
+      [/dont ~(\d+) min d'attente gare/g, ['varav ~$1 min väntan på stationen', 'incl. ~$1 min waiting at the station']],
+      [/dont ~(\d+) min d'attente/g, ['varav ~$1 min väntan', 'incl. ~$1 min waiting']],
+      [/(\d+) min de marche/g, ['$1 min gång', '$1 min walking']],
+      [/(\d+) corresp\./g, ['$1 byten', '$1 transfers']],
+      [/(\d+) correspondances?/g, ['$1 byten', '$1 transfers']],
+      [/ · appuyer pour lancer/g, [' · tryck för att starta', ' · tap to start']],
+      [/\bdispo\b/g, ['lediga', 'available']],
+      [/Précision ±/g, ['Noggrannhet ±', 'Accuracy ±']],
+      [/^Dans (.+)$/g, ['Om $1', 'In $1']],
+      [/\b(\d+) pts?\b/g, ['$1 p', '$1 pts']],
+      [/\bPTS\b/g, ['P', 'PTS']],
+      [/• Prochains départs/g, ['• Nästa avgångar', '• Next departures']],
+      [/^Y aller — (bike|bus|train|walk)$/g, [(m, a) => 'Dit — ' + ({ bike: 'cykel', bus: 'buss', train: 'tåg', walk: 'gång' })[a], (m, a) => 'Go — ' + a]],
+      [/^Mode : (bike|bus|train|walk)$/g, [(m, a) => 'Läge: ' + ({ bike: 'cykel', bus: 'buss', train: 'tåg', walk: 'gång' })[a], (m, a) => 'Mode: ' + a]],
+      [/^Exact : (\d+) minutes, selon les options simulées\.$/g, ['Exakt: $1 minuter, enligt de simulerade alternativen.', 'Exact: $1 minutes, based on the simulated options.']],
+      [/^Éclairage carte : (\S+) \(cliquer pour changer\)$/g, [(m, a) => 'Kartbelysning: ' + ({ clair: 'ljus', sombre: 'mörk', pastel: 'pastell', facebook: 'facebook', auto: 'auto' })[a] + ' (klicka för att byta)', (m, a) => 'Map lighting: ' + ({ clair: 'light', sombre: 'dark', pastel: 'pastel', facebook: 'facebook', auto: 'auto' })[a] + ' (click to change)']],
+      [/^Cible : (.+?)\. Les repères VagVis sont masqués le temps de cette manche ; touchez près du lieu\.$/g, ['Mål: $1. VagVis-märkena är dolda under rundan; tryck nära platsen.', 'Target: $1. VagVis landmarks are hidden during this round; tap near the place.']],
+      [/^Destination : (.+?)\. Les options comparées étaient simulées\.$/g, ['Destination: $1. De jämförda alternativen var simulerade.', 'Destination: $1. The compared options were simulated.']],
+      [/^Démarrer sur (.+)$/g, ['Starta mot $1', 'Start toward $1']],
+      [/\bbus \+ marche\b/g, ['buss + gång', 'bus + walk']],
+      [/\bà pied\b/g, ['till fots', 'on foot']],
+      [/^Bus (\S+)/g, ['Buss $1', 'Bus $1']],
+      [/ · hors ligne/g, [' · offline', ' · offline']],
+      [/^(\d+) min \((.*)\)$/g, ['$1 min ($2)', '$1 min ($2)']]
+    ];
+    const UI_NORM = {};
+    Object.keys(UI_TR).forEach(k => { UI_NORM[k.replace(/’/g, "'")] = UI_TR[k]; });
+    function trTail(tail, i) {
+      if (!tail) return '';
+      const t0 = tail.replace(/^\s*—\s*/, '');
+      const whole = t0 ? trString(t0, i) : null;
+      if (whole != null) return ' — ' + whole;
+      return tail.split(' — ').map((x, k) => { if (k === 0 && x === '') return ''; const t = x.trim() ? trString(x.trim(), i) : null; return t != null ? t : x; }).join(' — ');
+    }
+    function trString(core, i) {
+      const ex = UI_NORM[core];
+      if (ex) return ex[i];
+      const al = /^(\d+) arrêts fermés · (\d+) événements · (\d+) travaux\/déviations(.*)$/.exec(core);
+      if (al) {
+        return (i === 0
+          ? al[1] + ' stängda hållplatser · ' + al[2] + ' evenemang · ' + al[3] + ' arbeten/omledningar'
+          : al[1] + ' closed stops · ' + al[2] + ' events · ' + al[3] + ' works/diversions') + trTail(al[4], i);
+      }
+      const pm = /^([^A-Za-zÀ-ÿ0-9(]+)(.+)$/.exec(core);   // emoji / symbole devant
+      if (pm) { const r = UI_NORM[pm[2]]; if (r) return pm[1] + r[i]; }
+      for (const sep of [' · ', ' — ', ' • ']) {          // morceaux « A · B »
+        if (core.indexOf(sep) > 0) {
+          const parts = core.split(sep);
+          let changed = false;
+          const out = parts.map(p => { const t = trString(p, i); if (t != null) { changed = true; return t; } return p; });
+          if (changed) return out.join(sep);
+        }
+      }
+      let res = core, changed = false;
+      for (const [re, tpl] of UI_RE) {
+        re.lastIndex = 0;
+        if (re.test(res)) { re.lastIndex = 0; res = res.replace(re, tpl[i]); changed = true; }
+      }
+      return changed ? res : null;
+    }
+    function trNodeValue(src, i) {
+      const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(src);
+      const core = m[2].replace(/\s+/g, ' ').replace(/’/g, "'");
+      if (!core || !/[A-Za-zÀ-ÿ]/.test(core)) return null;
+      const out = trString(core, i);
+      return out == null ? null : m[1] + out + m[3];
+    }
+    let uiBusy = false, uiEver = false, uiTimer = null, uiObs = null;
+    function applyUiLang() {
+      const l = curLang();
+      const i = l === 'sv' ? 0 : (l === 'en' ? 1 : -1);
+      if (i < 0 && !uiEver) return;
+      if (!document.body) return;
+      uiBusy = true;
+      try {
+        const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+          acceptNode: (n) => {
+            const p = n.parentNode;
+            if (!p) return NodeFilter.FILTER_REJECT;
+            const tg = p.nodeName;
+            return (tg === 'SCRIPT' || tg === 'STYLE' || tg === 'TEXTAREA' || tg === 'NOSCRIPT') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+          }
+        });
+        const nodes = [];
+        let n;
+        while ((n = w.nextNode())) nodes.push(n);
+        nodes.forEach((node) => {
+          let src = node.__vvSrc;
+          if (src === undefined || node.nodeValue !== node.__vvOut) src = node.nodeValue;
+          let out = src;
+          if (i >= 0) { const t = trNodeValue(src, i); if (t != null) { out = t; uiEver = true; } }
+          node.__vvSrc = src; node.__vvOut = out;
+          if (node.nodeValue !== out) node.nodeValue = out;
+        });
+        document.querySelectorAll('[placeholder],[title],[aria-label]').forEach((el) => {
+          ['placeholder', 'title', 'aria-label'].forEach((a) => {
+            if (!el.hasAttribute(a)) return;
+            el.__vvA = el.__vvA || {};
+            let rec = el.__vvA[a];
+            const cur = el.getAttribute(a);
+            if (!rec || cur !== rec.out) rec = { src: cur, out: cur };
+            let out = rec.src;
+            if (i >= 0) { const t = trNodeValue(rec.src, i); if (t != null) { out = t; uiEver = true; } }
+            rec.out = out; el.__vvA[a] = rec;
+            if (cur !== out) el.setAttribute(a, out);
+          });
+        });
+      } finally { uiBusy = false; }
+    }
+    function startUiObserver() {
+      if (uiObs || !window.MutationObserver || !document.body) return;
+      uiObs = new MutationObserver(() => {
+        if (uiBusy) return;
+        clearTimeout(uiTimer);
+        uiTimer = setTimeout(applyUiLang, 80);
+      });
+      uiObs.observe(document.body, { childList: true, subtree: true, characterData: true });
+    }
+
+    // ----- Voix : la langue choisie (fr-FR / sv-SE / en-GB) -----
+    function getNavVoice() {
       if (!window.speechSynthesis) return null;
+      const tag = nt('tag');
+      const pre = tag.slice(0, 2).toLowerCase();
       const voices = speechSynthesis.getVoices() || [];
-      const fr = voices.filter(v => (v.lang || '').toLowerCase().startsWith('fr'));
-      // Préférer fr-FR / fr-SE / Amélie / Thomas
-      return fr.find(v => /fr-FR/i.test(v.lang)) ||
-             fr.find(v => /fr/i.test(v.lang) && /female|amélie|amelie|claire|audrey/i.test(v.name)) ||
-             fr[0] || null;
+      const ok = voices.filter(v => (v.lang || '').toLowerCase().replace('_', '-').startsWith(pre));
+      return ok.find(v => (v.lang || '').toLowerCase().replace('_', '-') === tag.toLowerCase()) ||
+             ok.find(v => /female|amélie|amelie|klara|alva|oskar|sara|samantha|kate|daniel/i.test(v.name)) ||
+             ok[0] || null;
+    }
+    function getFrenchVoice() { return getNavVoice(); }
+
+    // ----- Trajet de transports en commun : tracé de chaque tronçon -----
+    function drawTransitLegs(route) {
+      if (!route || !Array.isArray(route.legs) || !routeLayer) return null;
+      let main = null;
+      let lastPt = null;
+      route.legs.forEach((leg) => {
+        let pts = null;
+        try { pts = legPoints(leg); } catch (_) { pts = null; }
+        if (!pts || pts.length < 2) return;
+        const isWalk = leg.type === 'walk';
+        const color = isWalk ? '#16a34a' : (leg.type === 'train' ? '#7c3aed' : '#2563eb');
+        try {
+          const pl = L.polyline(pts, {
+            color, weight: isWalk ? 5 : 8, opacity: 0.95, dashArray: isWalk ? '8, 8' : null, lineJoin: 'round', lineCap: 'round'
+          }).addTo(routeLayer);
+          if (!isWalk && !main) main = pl;
+          if (!main) main = pl;
+          lastPt = pts[pts.length - 1];
+          if (!isWalk) {
+            (leg.stops || []).forEach((st, k, arr) => {
+              if (!Number.isFinite(st.lat) || !Number.isFinite(st.lng)) return;
+              const big = k === 0 || k === arr.length - 1;
+              const cm = L.circleMarker([st.lat, st.lng], { radius: big ? 7 : 4, color, fillColor: '#ffffff', fillOpacity: 1, weight: big ? 3 : 2 }).addTo(routeLayer);
+              if (big && cm.bindTooltip) cm.bindTooltip(st.name, { permanent: true, direction: 'top', offset: [0, -6] });
+            });
+          }
+        } catch (e) { console.warn('tracé du tronçon', e); }
+      });
+      if (lastPt) {
+        try { L.circleMarker(lastPt, { radius: 9, color: '#ef4444', fillColor: '#ef4444', fillOpacity: 1, weight: 2 }).addTo(routeLayer); } catch (_) {}
+      }
+      return main;
     }
 
     function stopNavSpeech() {
@@ -4840,11 +5077,11 @@
       try {
         speechSynthesis.cancel();
         const u = new SpeechSynthesisUtterance(clean);
-        u.lang = 'fr-FR';
+        u.lang = nt('tag');
         u.rate = 1.0;
         u.pitch = 1.0;
         u.volume = 1.0;
-        const v = getFrenchVoice();
+        const v = getNavVoice();
         if (v) u.voice = v;
         speechSynthesis.speak(u);
       } catch (e) {
@@ -4860,7 +5097,7 @@
         btn.title = 'Synthèse vocale non disponible sur cet appareil';
         return;
       }
-      btn.textContent = navVoiceOn ? '🔊 Vocal' : '🔇 Muet';
+      btn.textContent = navVoiceOn ? nt('voiceOn') : nt('voiceOff');
       btn.title = navVoiceOn ? 'Couper le guidage vocal' : 'Activer le guidage vocal';
       btn.style.opacity = navVoiceOn ? '1' : '0.65';
     }
@@ -4871,11 +5108,11 @@
       updateVoiceButton();
       if (!navVoiceOn) {
         stopNavSpeech();
-        showToast('Guidage vocal désactivé');
+        showToast(nt('toastVoiceOff'));
       } else {
         // Charger les voix (certains navigateurs les exposent en async)
         try { speechSynthesis.getVoices(); } catch (_) {}
-        showToast('Guidage vocal activé');
+        showToast(nt('toastVoiceOn'));
         if (navActive) {
           const instr = document.getElementById('navInstr')?.textContent;
           if (instr) speakNavInstruction(instr, { force: true });
@@ -4894,33 +5131,33 @@
     }
 
     function stepInstruction(step) {
-      if (!step) return 'Continuez tout droit';
+      if (!step) return nt('straight');
       if (step.text) return step.text;
       const t = (step.instruction || step.type || '').toLowerCase();
-      const name = step.name ? ` sur ${step.name}` : '';
+      const name = step.name ? nt('on', step.name) : '';
       const mod = (step.modifier || '').toLowerCase();
       // Ne pas afficher « Départ » pendant le guidage actif (ressemble à un bouton play)
-      if (t === 'depart') return step.name ? ('Continuez sur ' + step.name) : 'Suivez l\'itinéraire';
-      if (t === 'arrive' || t === 'destination') return 'Vous êtes arrivé';
+      if (t === 'depart') return step.name ? nt('continueOn', step.name) : nt('follow');
+      if (t === 'arrive' || t === 'destination') return nt('arrived');
       if (t === 'turn' || t.includes('turn')) {
-        if (mod.includes('slight left') || mod === 'slight left') return 'Légèrement à gauche' + name;
-        if (mod.includes('slight right') || mod === 'slight right') return 'Légèrement à droite' + name;
-        if (mod.includes('sharp left')) return 'Virage serré à gauche' + name;
-        if (mod.includes('sharp right')) return 'Virage serré à droite' + name;
-        if (mod.includes('left') || mod === 'left') return 'Tournez à gauche' + name;
-        if (mod.includes('right') || mod === 'right') return 'Tournez à droite' + name;
-        if (mod.includes('uturn') || mod.includes('u-turn')) return 'Demi-tour' + name;
-        return 'Tournez' + name;
+        if (mod.includes('slight left') || mod === 'slight left') return nt('slightLeft') + name;
+        if (mod.includes('slight right') || mod === 'slight right') return nt('slightRight') + name;
+        if (mod.includes('sharp left')) return nt('sharpLeft') + name;
+        if (mod.includes('sharp right')) return nt('sharpRight') + name;
+        if (mod.includes('left') || mod === 'left') return nt('left') + name;
+        if (mod.includes('right') || mod === 'right') return nt('right') + name;
+        if (mod.includes('uturn') || mod.includes('u-turn')) return nt('uturn') + name;
+        return nt('turn') + name;
       }
-      if (t === 'new name') return 'Continuez' + name;
-      if (t === 'merge') return 'Rejoignez' + name;
-      if (t === 'on ramp') return 'Prenez l\'accès' + name;
-      if (t === 'off ramp') return 'Prenez la sortie' + name;
-      if (t === 'roundabout' || t === 'rotary') return 'Rond-point' + name;
-      if (t === 'fork') return 'Au croisement, choisissez la voie' + name;
-      if (t === 'end of road') return 'En fin de route' + name;
-      if (t === 'continue') return 'Continuez' + name;
-      return (step.name ? `Continuez sur ${step.name}` : 'Suivez l\'itinéraire');
+      if (t === 'new name') return nt('cont') + name;
+      if (t === 'merge') return nt('merge') + name;
+      if (t === 'on ramp') return nt('onRamp') + name;
+      if (t === 'off ramp') return nt('offRamp') + name;
+      if (t === 'roundabout' || t === 'rotary') return nt('roundabout') + name;
+      if (t === 'fork') return nt('fork') + name;
+      if (t === 'end of road') return nt('endRoad') + name;
+      if (t === 'continue') return nt('cont') + name;
+      return (step.name ? nt('continueOn', step.name) : nt('follow'));
     }
 
     function stepIcon(step) {
@@ -4965,13 +5202,13 @@
         });
         const dist = Math.max(30, polyLen(pts));
         if (leg.type === 'walk') {
-          steps.push({ instruction: 'transit', text: "Marchez jusqu'à " + (leg.to || "l'arrêt"), icon: '🚶', name: leg.to || '', distance: dist, location: pts[0] });
+          steps.push({ instruction: 'transit', text: nt('walkTo', leg.to || nt('theStop')), icon: '🚶', name: leg.to || '', distance: dist, location: pts[0] });
         } else {
           const nStops = Math.max(0, (leg.stops || []).length - 1);
           const board = Math.min(40, dist);
           const icon = leg.type === 'train' ? '🚆' : '🚌';
-          steps.push({ instruction: 'transit', text: 'Montez dans ' + leg.label + (leg.direction ? ' → ' + leg.direction : '') + (leg.dep ? ' (' + leg.dep + ')' : ''), icon, name: leg.from || '', distance: board, location: pts[0] });
-          steps.push({ instruction: 'transit', text: 'À bord du ' + leg.label + ' : descendez à ' + (leg.to || "l'arrêt") + (nStops ? ' (' + nStops + ' arrêt' + (nStops > 1 ? 's' : '') + ')' : ''), icon, name: leg.to || '', distance: Math.max(10, dist - board), location: pts[pts.length - 1] });
+          steps.push({ instruction: 'transit', text: nt('board', leg.label, leg.direction, leg.dep), icon, name: leg.from || '', distance: board, location: pts[0] });
+          steps.push({ instruction: 'transit', text: nt('onboard', leg.label, leg.to || nt('theStop'), nStops), icon, name: leg.to || '', distance: Math.max(10, dist - board), location: pts[pts.length - 1] });
         }
       });
       if (!ok || coords.length < 2) return null;
@@ -4994,6 +5231,15 @@
 
     function ensureNavPolyline(coords, mode) {
       if (!map || !routeLayer || !coords || coords.length < 2) return;
+      // Trajet de transports en commun : un tracé par tronçon (marche en pointillés, bus plein)
+      if (navDest && navDest.transit && navDest.transit.route) {
+        if (!navPolyline || !routeLayer.hasLayer(navPolyline)) {
+          routeLayer.clearLayers();
+          navPolyline = drawTransitLegs(navDest.transit.route);
+          if (!navPolyline) showToast('Tracé du bus indisponible — consignes seulement');
+        }
+        return;
+      }
       const colors = { bike: '#d97706', bus: '#2563eb', walk: '#16a34a', train: '#7c3aed' };
       const color = (typeof trafficRouteColor === 'function' && trafficRouteColor(mode)) || colors[mode] || '#3b9ee0';
       try {
@@ -5108,7 +5354,7 @@
         }
       }
 
-      let instr = 'Suivez l\'itinéraire';
+      let instr = nt('follow');
       let icon = '↑';
       let nextStepDist = remain;
       let street = '';
@@ -5144,7 +5390,7 @@
         // Ne jamais laisser l'icône « play »
         if (icon === '▶') icon = '↑';
         if (/^Départ\b/i.test(instr)) {
-          instr = street ? ('Continuez sur ' + street) : 'Suivez l\'itinéraire';
+          instr = street ? nt('continueOn', street) : nt('follow');
         }
         const fromStart = Math.max(0, (navTotalDist || 0) - remain);
         nextStepDist = Math.max(0, ((step._cumDist || 0) + (step.distance || 50)) - fromStart);
@@ -5164,11 +5410,11 @@
         if (cue && !cue.align) {
           // Priorité à se remettre face au chemin avant la prochaine manœuvre lointaine
           if (nextStepDist > 35 || !navSteps.length) {
-            instr = cue.instr + (street ? ' — puis ' + street : '');
+            instr = cue.instr + (street ? nt('then', street) : '');
             icon = cue.icon;
           }
         } else if (cue && cue.align && (!navSteps.length || nextStepDist > 40)) {
-          instr = street ? ('Continuez sur ' + street) : 'Continuez tout droit';
+          instr = street ? nt('continueOn', street) : nt('straight');
           icon = '↑';
         }
       }
@@ -5184,25 +5430,25 @@
 
       if (instrEl) instrEl.textContent = instr;
       if (iconEl) iconEl.textContent = icon;
-      if (nextDistEl) nextDistEl.textContent = 'Dans ' + formatNavDist(nextStepDist);
-      if (distEl) distEl.textContent = '📍 ' + formatNavDist(remain) + ' restants';
+      if (nextDistEl) nextDistEl.textContent = nt('inDist', formatNavDist(nextStepDist));
+      if (distEl) distEl.textContent = '📍 ' + formatNavDist(remain) + nt('remaining');
       if (etaEl) etaEl.textContent = '⏱ ~' + etaMin + ' min';
       if (modeEl) {
-        modeEl.textContent = navDest.mode === 'bike' ? '🚲 Vélo'
-          : navDest.mode === 'walk' ? '🚶 Marche'
-          : navDest.mode === 'train' ? '🚆 Train'
-          : navDest.mode === 'bus' ? '🚌 Bus'
-          : '🚌 Trajet';
+        modeEl.textContent = navDest.mode === 'bike' ? nt('bike')
+          : navDest.mode === 'walk' ? nt('walk')
+          : navDest.mode === 'train' ? nt('train')
+          : navDest.mode === 'bus' ? nt('bus')
+          : nt('trip');
       }
 
       // Guidage vocal : nouvelle consigne ou annonce de distance
-      if (navVoiceOn && instr && !/^Vous êtes arrivé/i.test(instr)) {
+      if (navVoiceOn && instr && !ARRIVED_RE.test(instr)) {
         const distBucket = nextStepDist < 40 ? 30 : nextStepDist < 90 ? 80 : nextStepDist < 180 ? 150 : nextStepDist < 350 ? 300 : 999;
         const instrKey = instr + '|' + distBucket;
         if (instr !== lastSpokenInstr || (distBucket <= 150 && distBucket !== lastSpokenDistBucket)) {
           let phrase = instr;
-          if (nextStepDist > 0 && nextStepDist < 200 && !/Continuez/i.test(instr)) {
-            phrase = 'Dans ' + formatNavDist(nextStepDist) + ', ' + instr;
+          if (nextStepDist > 0 && nextStepDist < 200 && !CONTINUE_RE.test(instr)) {
+            phrase = nt('inDist', formatNavDist(nextStepDist)) + ', ' + instr;
           }
           speakNavInstruction(phrase);
           lastSpokenDistBucket = distBucket;
@@ -5225,7 +5471,7 @@
           mi.textContent = (icon === '▶' ? '↑' : icon);
           mi.style.background = '';
         }
-        if (mt) mt.textContent = (/^Départ\b/i.test(instr) ? (street ? 'Continuez sur ' + street : 'Suivez l\'itinéraire') : instr);
+        if (mt) mt.textContent = (/^Départ\b/i.test(instr) ? (street ? nt('continueOn', street) : nt('follow')) : instr);
         if (ms) ms.textContent = street || (navDest.name || 'Destination');
         if (md) md.textContent = formatNavDist(nextStepDist);
       }
@@ -5235,9 +5481,9 @@
       const dDest = distanceM(lat, lng, navDest.lat, navDest.lng);
       const arriveM = navDest.mode === 'walk' ? 22 : 35;
       if (dDest < arriveM) {
-        if (instrEl) instrEl.textContent = 'Vous êtes arrivé !';
+        if (instrEl) instrEl.textContent = nt('arrivedBang');
         if (iconEl) iconEl.textContent = '🏁';
-        speakNavInstruction('Vous êtes arrivé à destination', { force: true });
+        speakNavInstruction(nt('arrivedVoice'), { force: true });
         showToast('🏁 Destination atteinte');
         setTimeout(() => stopNavigation(), 2500);
       }
@@ -5430,7 +5676,7 @@
     function setOfflineNavBadge(offline) {
       const modeEl = document.getElementById('navModeLabel');
       if (!modeEl || !navActive) return;
-      const base = navDest?.mode === 'bike' ? '🚲 Vélo' : navDest?.mode === 'walk' ? '🚶 Marche' : '🚌 Trajet';
+      const base = navDest?.mode === 'bike' ? nt('bike') : navDest?.mode === 'walk' ? nt('walk') : nt('trip');
       modeEl.textContent = offline ? (base + ' · hors ligne') : base;
       const banner = document.getElementById('navBanner');
       if (banner) {
@@ -5456,7 +5702,7 @@
       document.getElementById('navBanner')?.classList.add('active');
       setOfflineNavBadge(!isAppOnline());
       document.getElementById('navInstr').textContent =
-        navSteps.length ? stepInstruction(navSteps[Math.min(navStepIndex, navSteps.length - 1)]) : 'Suivez l\'itinéraire (hors ligne)';
+        navSteps.length ? stepInstruction(navSteps[Math.min(navStepIndex, navSteps.length - 1)]) : (nt('follow') + ' (offline)');
       updateNavUi(userLat, userLng);
       if (navWatchId != null) navigator.geolocation.clearWatch(navWatchId);
       navWatchId = navigator.geolocation.watchPosition(
@@ -5570,7 +5816,7 @@
       }
       if (!navTotalDist) navTotalDist = distanceM(userLat, userLng, toLat, toLng);
       navStepIndex = 0;
-      navDest = { lat: toLat, lng: toLng, name: name || 'Destination', mode: mode || 'walk', transit: transit ? { arrival: tf.route.arrival || '' } : null };
+      navDest = { lat: toLat, lng: toLng, name: name || 'Destination', mode: mode || 'walk', transit: transit ? { arrival: tf.route.arrival || '', route: tf.route } : null };
       try { autoAlertForDestination(name || 'Destination', toLat, toLng); } catch (_) {}
       navActive = true;
       navRerouting = false;
@@ -5608,8 +5854,8 @@
       }
       {
         const s0 = navSteps[navStepIndex] || navSteps[0];
-        let initInstr = s0 ? stepInstruction(s0) : "Suivez l'itinéraire";
-        if (/^Départ\b/i.test(initInstr)) initInstr = (s0 && s0.name) ? ('Continuez sur ' + s0.name) : "Suivez l'itinéraire";
+        let initInstr = s0 ? stepInstruction(s0) : nt('follow');
+        if (/^Départ\b/i.test(initInstr)) initInstr = (s0 && s0.name) ? nt('continueOn', s0.name) : nt('follow');
         document.getElementById('navInstr').textContent = initInstr;
         const ic = document.getElementById('navTurnIcon');
         if (ic) {
@@ -5634,7 +5880,7 @@
       {
         const first = document.getElementById('navInstr')?.textContent;
         if (first) speakNavInstruction(first, { force: true });
-        else speakNavInstruction('Navigation démarrée. Suivez l\'itinéraire.', { force: true });
+        else speakNavInstruction(nt('started'), { force: true });
       }
       if (mode === 'walk') {
         showToast(isAppOnline()
@@ -7087,6 +7333,12 @@ function renderRoutes(routes) {
       // Update departures title if visible
       const depTitle = document.querySelector('#departuresBoard span');
       if (depTitle) depTitle.textContent = t.departuresTitle;
+
+      // Tous les autres textes (consignes, cartes, réglages…) + la voix et la bannière de guidage
+      applyUiLang();
+      startUiObserver();
+      try { if (typeof updateVoiceButton === 'function') updateVoiceButton(); } catch (_) {}
+      try { if (typeof navActive !== 'undefined' && navActive && typeof updateNavUi === 'function') updateNavUi(userLat, userLng); } catch (_) {}
     }
 
     // ========== RÉGLAGES / À PROPOS ==========
@@ -8062,6 +8314,7 @@ function showCivilityTip(key = 'default') {
 
       // Language switcher
       setLanguage(currentLang);
+      startUiObserver();
       document.querySelectorAll('.lang-btn').forEach(btn => {
         btn.addEventListener('click', () => setLanguage(btn.dataset.lang));
       });
