@@ -43,8 +43,10 @@ export function parsePolyline(poly) {
       }
     }
   }
-  const ok = pts.filter((q) => q[0] !== null && q[1] !== null);
+  let ok = pts.filter((q) => q[0] !== null && q[1] !== null);
   if (!ok.length) return [];
+  // Certaines API donnent des micro-degrés (ex. 13023690) : on remet des degrés
+  if (Math.max(...ok.slice(0, 20).map((q) => Math.abs(q[0]))) > 1000) ok = ok.map((q) => [q[0] / 1e6, q[1] / 1e6]);
   // Suède : latitude > 40, longitude < 40 → on remet toujours [latitude, longitude]
   const latFirst = Math.abs(ok[0][0]) > 40;
   let out = ok.map((q) => (latFirst ? [q[0], q[1]] : [q[1], q[0]]));
