@@ -15,6 +15,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
   
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css'" />
+  <link rel="stylesheet" href="./vendor/leaflet.markercluster/MarkerCluster.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
   
   <style>
@@ -369,6 +370,28 @@
       will-change: transform;
       transition: filter 0.3s ease;
     }
+
+    .vagvis-poi-cluster {
+      display: grid !important; place-items: center;
+      width: 46px !important; height: 46px !important;
+      border: 3px solid rgba(255,255,255,.96); border-radius: 50%;
+      background: linear-gradient(145deg, #398ee7, #205fbe);
+      color: #fff; box-shadow: 0 3px 12px rgba(23,68,117,.38);
+      font: 800 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .vagvis-poi-cluster span {
+      display: grid; place-items: center; width: 100%; height: 100%;
+      border-radius: inherit; background: radial-gradient(circle at 35% 28%, rgba(255,255,255,.23), transparent 58%);
+    }
+    .marker-cluster-small, .marker-cluster-medium, .marker-cluster-large { background: transparent; }
+    .leaflet-marker-icon:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }
+
+    .poi-filter-list {
+      min-width: 0; overflow-x: auto; overflow-y: hidden; flex-wrap: nowrap;
+      gap: 6px; padding: 2px 2px 7px; scrollbar-width: thin;
+      overscroll-behavior-x: contain; touch-action: pan-x;
+    }
+    .poi-filter-list .transport-tab { flex: 0 0 auto; min-height: 36px; white-space: nowrap; }
 
     /* Scroll fluide (mobile + desktop) */
     .routes-container,
@@ -1102,21 +1125,48 @@
       .carbon-widget { display: none; }
     }
 
-    @media (min-width: 768px) {
+    @media (min-width: 769px) {
+      .top-bar {
+        left: 16px; right: auto; width: min(420px, calc(100vw - 32px));
+        padding: 14px 14px 0;
+        background: linear-gradient(to bottom, var(--bg) 0%, color-mix(in srgb, var(--bg) 85%, transparent) 82%, transparent 100%);
+      }
+      .brand {
+        flex-direction: column; align-items: flex-start; gap: 10px;
+        margin-bottom: 10px !important;
+      }
+      .top-toolbar {
+        width: 100%; max-width: 100%; flex-wrap: nowrap; overflow-x: auto;
+        padding: 2px 1px 6px; gap: 7px;
+      }
+      .search-bar:focus-within { transform: none; }
+      .transport-tabs { margin-top: 9px; gap: 6px; }
+      .transport-tab { min-height: 38px; padding: 8px 11px; font-size: 12px; }
       .bottom-sheet {
-        max-width: 420px;
+        top: 260px; bottom: 16px; height: auto; max-height: none;
+        width: min(420px, calc(100vw - 32px)); max-width: none;
         left: 16px;
         right: auto;
         border-radius: 24px;
-        bottom: 16px;
-        max-height: 70vh;
         transform: translateY(0);
         box-shadow: var(--shadow);
       }
       .bottom-sheet.expanded { transform: translateY(0); }
-      .locate-btn { bottom: 32px; right: 32px; }
-      .carbon-widget { top: 180px; bottom: auto; }
-      .top-toolbar { max-width: none; overflow: visible; flex-wrap: wrap; }
+      .sheet-handle-hit { padding: 3px 0 0; }
+      #zoomControls { bottom: 22px !important; right: 22px !important; }
+      #locateBtn { bottom: 142px !important; right: 22px !important; }
+      #regionBtn { bottom: 198px !important; right: 22px !important; }
+      #panicBtn { bottom: 254px !important; right: 22px !important; }
+      #civilityTip { left: 452px !important; right: 16px !important; bottom: 16px !important; }
+      .vagvis-game-panel { top: 16px; right: 16px; max-height: calc(100dvh - 32px); }
+      .vagvis-game-launcher { min-height: 38px; }
+    }
+
+    @media (min-width: 769px) and (max-height: 720px) {
+      .bottom-sheet { top: 245px; }
+      .top-bar { padding-top: 10px; }
+      .brand { margin-bottom: 6px !important; }
+      .transport-tabs { margin-top: 5px; }
     }
 
     @supports (padding: max(0px)) {
@@ -1396,22 +1446,22 @@
 
     <!-- Filtres lieux (repliables) -->
     <div style="display:flex;align-items:center;gap:8px;margin-top:8px;">
-      <button type="button" id="filtersToggle" onclick="toggleFiltersRow()" style="flex-shrink:0;background:var(--bg-card);border:1px solid var(--border);color:var(--text-secondary);font-size:12px;font-weight:600;padding:8px 12px;border-radius:20px;cursor:pointer;">
-        📍 Lieux ▾
+      <button type="button" id="filtersToggle" onclick="toggleFiltersRow()" aria-expanded="false" aria-controls="poiFilters" style="flex-shrink:0;background:var(--bg-card);border:1px solid var(--border);color:var(--text-secondary);font-size:12px;font-weight:600;padding:8px 12px;border-radius:20px;cursor:pointer;">
+        📍 Lieux · Tout ▾
       </button>
-      <div class="transport-tabs" id="poiFilters" style="display:none;margin:0;flex:1;">
-        <button class="transport-tab active" data-poi="all">Tout</button>
-        <button class="transport-tab" data-poi="trainstop">🚉 Gares</button>
-        <button class="transport-tab" data-poi="metro">🚇 Métro</button>
-        <button class="transport-tab" data-poi="busstop">🚏 Bus</button>
-        <button class="transport-tab" data-poi="school">🎓 Komvux</button>
-        <button class="transport-tab" data-poi="restaurant">🍽️ Restos</button>
-        <button class="transport-tab" data-poi="hotel">🏨 Hôtels</button>
-        <button class="transport-tab" data-poi="park">🌳 Parcs</button>
-        <button class="transport-tab" data-poi="stadium">🏟️ Stades</button>
-        <button class="transport-tab" data-poi="micro">🚲 Vélos</button>
-        <button class="transport-tab" data-poi="leisure">🎯 Loisirs</button>
-        <button class="transport-tab" data-poi="beach">🏖️ Plages</button>
+      <div class="transport-tabs poi-filter-list" id="poiFilters" role="group" aria-label="Filtrer les lieux par catégorie" style="display:none;margin:0;flex:1;">
+        <button type="button" class="transport-tab active" data-poi="all" aria-pressed="true">Tout</button>
+        <button type="button" class="transport-tab" data-poi="trainstop" aria-pressed="false">🚉 Gares</button>
+        <button type="button" class="transport-tab" data-poi="metro" aria-pressed="false">🚇 Métro</button>
+        <button type="button" class="transport-tab" data-poi="busstop" aria-pressed="false">🚏 Bus</button>
+        <button type="button" class="transport-tab" data-poi="school" aria-pressed="false">🎓 Komvux</button>
+        <button type="button" class="transport-tab" data-poi="restaurant" aria-pressed="false">🍽️ Restos</button>
+        <button type="button" class="transport-tab" data-poi="hotel" aria-pressed="false">🏨 Hôtels</button>
+        <button type="button" class="transport-tab" data-poi="park" aria-pressed="false">🌳 Parcs</button>
+        <button type="button" class="transport-tab" data-poi="stadium" aria-pressed="false">🏟️ Stades</button>
+        <button type="button" class="transport-tab" data-poi="leisure" aria-pressed="false">🎯 Loisirs</button>
+        <button type="button" class="transport-tab" data-poi="beach" aria-pressed="false">🏖️ Plages</button>
+        <button type="button" class="transport-tab" data-poi="micro" aria-pressed="false">🚲 Vélos</button>
       </div>
     </div>
 
@@ -1581,6 +1631,7 @@
   <script>
     if (!window.L) { document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"><\/script>'); }
   </script>
+  <script src="./vendor/leaflet.markercluster/leaflet.markercluster.js"></script>
   
   <script>
     /* ============================================================
@@ -1681,8 +1732,10 @@
       if (kind === 'mapbox') {
         if (v && !v.startsWith('pk.')) { showToast('Clé Mapbox invalide (pk…)'); return false; }
         CONFIG.mapboxToken = v || null;
+        mapboxFallbackActive = false;
         if (v) localStorage.setItem('vagvis-mapbox-key', v);
         else localStorage.removeItem('vagvis-mapbox-key');
+        if (map) applyMapTiles();
         showToast(v ? 'Clé Mapbox enregistrée' : 'Clé Mapbox effacée');
         return true;
       }
@@ -1799,6 +1852,9 @@
     });
 
     let tileLayer = null;
+    let maplibreBaseLayer = null;
+    let mapboxFallbackActive = false;
+    const openFreeMapAttribution = '<a href="https://openfreemap.org/">OpenFreeMap</a> · © <a href="https://www.openmaptiles.org/">OpenMapTiles</a> · Données © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
     let mapType = localStorage.getItem('vagvis-maptype') || 'street'; // 'street' | 'satellite'
     let trafficEnabled = localStorage.getItem('vagvis-traffic') === '1';
 
@@ -2480,8 +2536,9 @@
       document.documentElement.setAttribute('data-theme', theme);
       mapType = localStorage.getItem('vagvis-maptype') || 'street';
 
-      map = L.map('map', { zoomControl: false, attributionControl: false })
+      map = L.map('map', { zoomControl: false, attributionControl: true, maxZoom: 20 })
         .setView(CONFIG.defaultCenter, CONFIG.defaultZoom);
+      map.attributionControl.setPrefix(false);
 
       applyMapTiles();
 
@@ -2496,7 +2553,22 @@
 
       userMarker = L.marker([userLat, userLng], { icon: userIcon }).addTo(map);
       routeLayer = L.layerGroup().addTo(map);
-      poiLayer = L.layerGroup().addTo(map);
+      poiLayer = L.markerClusterGroup({
+        maxClusterRadius: 54,
+        chunkedLoading: true,
+        showCoverageOnHover: false,
+        zoomToBoundsOnClick: true,
+        spiderfyOnMaxZoom: true,
+        spiderfyDistanceMultiplier: 1.45,
+        iconCreateFunction(cluster) {
+          const count = cluster.getChildCount();
+          return L.divIcon({
+            html: `<span>${count > 999 ? '999+' : count}</span>`,
+            className: 'vagvis-poi-cluster',
+            iconSize: [46, 46]
+          });
+        }
+      }).addTo(map);
       microLayer = L.layerGroup().addTo(map);
       regionLayer = L.layerGroup().addTo(map);
       initPOIs();
@@ -2639,7 +2711,7 @@
       if (poiLayer && !map.hasLayer(poiLayer)) poiLayer.addTo(map);
       if (microLayer && !map.hasLayer(microLayer)) microLayer.addTo(map);
       initPOIs(currentPoiFilter || 'all');
-      initMicroMobility(true);
+      initMicroMobility(microMobilityVisible);
       showToast('Centré sur Malmö');
     }
 
@@ -2996,6 +3068,8 @@
 
 
     let currentPoiFilter = 'all';
+    let selectedPoiCategories = null;
+    let microMobilityVisible = true;
 
     function getPoiIcon(type) {
       const colors = { park: '#22c55e', beach: '#0ea5e9', restaurant: '#f59e0b', school: '#8b5cf6', leisure: '#ec4899', hotel: '#6366f1', stadium: '#ef4444', busstop: '#2563eb', trainstop: '#7c3aed', metro: '#e11d48' };
@@ -3009,16 +3083,72 @@
     }
 
     function initPOIs(filter = 'all') {
-      currentPoiFilter = filter;
+      if (Array.isArray(filter)) {
+        selectedPoiCategories = new Set(filter);
+        currentPoiFilter = filter.length ? filter.slice() : 'none';
+      } else if (filter === 'all') {
+        selectedPoiCategories = null;
+        currentPoiFilter = 'all';
+      } else if (filter === 'none' || filter === 'micro') {
+        selectedPoiCategories = new Set();
+        currentPoiFilter = filter;
+      } else {
+        selectedPoiCategories = new Set([filter]);
+        currentPoiFilter = filter;
+      }
       if (!poiLayer) return;
       poiLayer.clearLayers();
-      if (filter === 'none' || filter === 'micro') return;
-      POIS.filter(p => filter === 'all' || p.type === filter).forEach(poi => {
-        const marker = L.marker([poi.lat, poi.lng], { icon: getPoiIcon(poi.type) })
-          .addTo(poiLayer)
-          .on('click', () => openPoi(poi));
+      if (selectedPoiCategories && !selectedPoiCategories.size) return;
+      const markers = POIS.filter(p => !selectedPoiCategories || selectedPoiCategories.has(p.type)).map(poi => {
+        const marker = L.marker([poi.lat, poi.lng], { icon: getPoiIcon(poi.type) });
+        marker.on('click', () => openPoi(poi));
         marker.bindTooltip(poi.name, { direction: 'top', offset: [0, -12] });
+        return marker;
       });
+      poiLayer.addLayers(markers);
+      updatePoiFilterSummary();
+      // Le plugin spiderfie les POI superposés au zoom maximal, sans altérer leurs coordonnées.
+    }
+
+    function updatePoiFilterSummary() {
+      const buttons = [...document.querySelectorAll('#poiFilters [data-poi]')];
+      const categories = buttons.filter(button => !['all', 'micro'].includes(button.dataset.poi));
+      const allSelected = !selectedPoiCategories || selectedPoiCategories.size === categories.length;
+      buttons.forEach(button => {
+        const key = button.dataset.poi;
+        const active = key === 'all' ? allSelected
+          : key === 'micro' ? microMobilityVisible
+          : !selectedPoiCategories || selectedPoiCategories.has(key);
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-pressed', String(active));
+      });
+      const label = document.getElementById('filtersToggle');
+      if (label) {
+        const count = selectedPoiCategories ? selectedPoiCategories.size : categories.length;
+        const text = allSelected ? 'Tout' : count ? `${count} catégorie${count > 1 ? 's' : ''}` : 'Aucun lieu';
+        const expanded = label.getAttribute('aria-expanded') === 'true';
+        label.innerHTML = `📍 Lieux · ${text} ${expanded ? '▴' : '▾'}`;
+      }
+    }
+
+    function togglePoiCategory(category) {
+      const categories = [...document.querySelectorAll('#poiFilters [data-poi]')]
+        .map(button => button.dataset.poi).filter(key => key !== 'all' && key !== 'micro');
+      if (category === 'all') {
+        selectedPoiCategories = null;
+      } else {
+        if (!selectedPoiCategories) selectedPoiCategories = new Set(categories);
+        selectedPoiCategories.has(category) ? selectedPoiCategories.delete(category) : selectedPoiCategories.add(category);
+        if (selectedPoiCategories.size === categories.length) selectedPoiCategories = null;
+      }
+      initPOIs(selectedPoiCategories ? [...selectedPoiCategories] : 'all');
+      updatePoiFilterSummary();
+    }
+
+    function togglePoiMicroMobility() {
+      microMobilityVisible = !microMobilityVisible;
+      initMicroMobility(microMobilityVisible);
+      updatePoiFilterSummary();
     }
 
     function openPoi(poi) {
@@ -3248,6 +3378,10 @@
           </div>
           ${placeAlerts || ''}
           ${infoHtml}
+          <button type="button" onclick="guideToPoiFromCurrentPosition('${poi.id}')"
+            style="width:100%;background:#2563eb;color:white;border:none;border-radius:14px;padding:14px;margin-bottom:16px;font-weight:800;font-size:15px;cursor:pointer;">
+            🧭 Itinéraire depuis ma position
+          </button>
           <div style="font-size:13px;font-weight:600;color:var(--text-muted);margin-bottom:10px;text-transform:uppercase;letter-spacing:0.4px;">Y aller en 1 clic</div>
           
           ${modeCardsHtml}
@@ -3640,6 +3774,27 @@
       if (!selectedPoi) return;
       const poi = selectedPoi;
       await drawCalculatedRoute(poi.lat, poi.lng, mode, minutes);
+    }
+
+    function guideToPoiFromCurrentPosition(poiId) {
+      const poi = POIS.find(place => place.id === poiId);
+      if (!poi) return;
+      if (!navigator.geolocation) {
+        showToast('La géolocalisation n’est pas disponible sur cet appareil');
+        return;
+      }
+      showToast('Position GPS nécessaire pour calculer le trajet…');
+      navigator.geolocation.getCurrentPosition(
+        position => {
+          userLat = position.coords.latitude;
+          userLng = position.coords.longitude;
+          userMarker?.setLatLng([userLat, userLng]);
+          updateGpsDisplay(userLat, userLng, position.coords.accuracy, 'gps');
+          startNavigation(poi.lat, poi.lng, 'walk', poi.name);
+        },
+        () => showToast('Position inaccessible — autorise le GPS puis réessaie'),
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+      );
     }
 
     function setTheme(theme, opts) {
@@ -6199,7 +6354,8 @@
       if (!row) return;
       const open = row.style.display !== 'none';
       row.style.display = open ? 'none' : 'flex';
-      if (btn) btn.innerHTML = open ? '📍 Lieux ▾' : '📍 Lieux ▴';
+      if (btn) btn.setAttribute('aria-expanded', String(!open));
+      updatePoiFilterSummary();
     }
 
 
@@ -8239,12 +8395,11 @@ function showCivilityTip(key = 'default') {
       }
     }
 
-    document.addEventListener('DOMContentLoaded', () => {
+    const startVagVis = () => {
       initMap();
       updateGpsDisplay(userLat, userLng, null, 'default');
       renderFavorites();
       initDepartureSearch();
-      setTimeout(locateUser, 700);
       initOfflineNavListeners();
       setTimeout(() => {
         const offlineNav = loadOfflineNavState();
@@ -8296,19 +8451,12 @@ function showCivilityTip(key = 'default') {
       // POI + micro filters
       document.querySelectorAll('#poiFilters .transport-tab').forEach(btn => {
         btn.addEventListener('click', () => {
-          document.querySelectorAll('#poiFilters .transport-tab').forEach(b => b.classList.remove('active'));
-          btn.classList.add('active');
           const f = btn.dataset.poi || 'all';
-          if (f === 'micro') {
-            initPOIs('none'); // hide POIs
-            if (poiLayer) poiLayer.clearLayers();
-            initMicroMobility(true);
-          } else {
-            initMicroMobility(f === 'all'); // show micro with "all", hide when specific POI type
-            initPOIs(f === 'none' ? 'all' : f);
-          }
+          if (f === 'micro') togglePoiMicroMobility();
+          else togglePoiCategory(f);
         });
       });
+      updatePoiFilterSummary();
 
       renderPassAlert();
 
@@ -8543,7 +8691,12 @@ function showCivilityTip(key = 'default') {
         const btn = document.getElementById('installBtn');
         if (btn) btn.style.display = 'none';
       });
-    });
+    };
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', startVagVis, { once: true });
+    } else {
+      startVagVis();
+    }
   </script>
 </body>
 </html>

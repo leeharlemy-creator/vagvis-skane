@@ -2,7 +2,7 @@
 // - /api/* et /.netlify/* : toujours réseau (horaires toujours frais)
 // - pages : réseau d'abord, cache en secours (hors-ligne)
 // - images / manifest : cache d'abord
-const CACHE = 'vagvis-v10';
+const CACHE = 'vagvis-v11';
 const ASSETS = [
   './',
   './index.html',
@@ -10,7 +10,9 @@ const ASSETS = [
   './icon-192.png',
   './icon-512.png',
   './vagvis-game.css',
-  './vagvis-game.js'
+  './vagvis-game.js',
+  './vendor/leaflet.markercluster/MarkerCluster.css',
+  './vendor/leaflet.markercluster/leaflet.markercluster.js'
 ];
 
 self.addEventListener('install', (event) => {
